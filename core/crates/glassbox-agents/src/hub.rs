@@ -2,18 +2,25 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, RwLock},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, RwLock, Weak},
 };
 
-use glassbox_core::store::{AgentThreadRow, Store};
+use glassbox_core::{
+    checkpoint::{ChangeKind, Checkpoints},
+    store::{AgentThreadRow, Store},
+};
+use serde_json::Value;
 use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use crate::{
     AgentError, Result,
     env::ShellEnvironment,
+    mcp::{McpServer, ToolHandler, ToolResult},
     policy::{self, Policy},
     prompt::{format_user_message, title_from_message},
     providers::{self, DeltaKind, Emitter, Envelope, ProviderEvent, Session, SessionConfig},
+    runner::{RunSpec, Runner},
     types::*,
 };
 
@@ -41,6 +48,8 @@ struct TurnState {
     retried: bool,
     /// Restart the process (to apply a new permission level) once the turn ends.
     restart_when_idle: bool,
+    /// Snapshot of the project taken before the turn (for its checkpoint).
+    checkpoint_before: Option<String>,
 }
 
 struct PendingPermission {
@@ -62,6 +71,12 @@ struct Inner {
     /// Model lists per provider (they rarely change; refreshed on demand).
     models: Mutex<HashMap<Provider, Vec<ModelInfo>>>,
     events: mpsc::UnboundedSender<Envelope>,
+    checkpoints: Checkpoints,
+    /// Glassbox's MCP server (absent if it couldn't start).
+    mcp: OnceLock<Arc<McpServer>>,
+    runner: Arc<Runner>,
+    /// What the user is looking at, per project (for the MCP tools).
+    editor: Mutex<HashMap<String, EditorContext>>,
 }
 
 /// Drives coding agents for Glassbox. All methods are synchronous and safe to call from any
@@ -72,7 +87,8 @@ pub struct AgentHub {
 }
 
 impl AgentHub {
-    pub fn new(store: Arc<Mutex<Store>>) -> Result<Self> {
+    /// `data_dir` holds the edit checkpoints (shadow git repositories).
+    pub fn new(store: Arc<Mutex<Store>>, data_dir: impl Into<PathBuf>) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("glassbox-agents")
@@ -90,8 +106,24 @@ impl AgentHub {
             pending: Mutex::new(HashMap::new()),
             models: Mutex::new(HashMap::new()),
             events,
+            checkpoints: Checkpoints::new(data_dir.into()),
+            mcp: OnceLock::new(),
+            runner: Arc::new(Runner::default()),
+            editor: Mutex::new(HashMap::new()),
         });
         runtime.spawn(process_events(Arc::clone(&inner), receiver));
+
+        let weak: Weak<Inner> = Arc::downgrade(&inner);
+        let handler: ToolHandler = Arc::new(move |thread_id, tool, args| match weak.upgrade() {
+            Some(inner) => inner.mcp_tool(thread_id, tool, args),
+            None => ToolResult::error("Glassbox is shutting down."),
+        });
+        match runtime.block_on(McpServer::start(handler)) {
+            Ok(server) => {
+                let _ = inner.mcp.set(server);
+            }
+            Err(error) => tracing::warn!(%error, "couldn't start the Glassbox MCP server"),
+        }
         Ok(Self { runtime, inner })
     }
 
@@ -131,6 +163,7 @@ impl AgentHub {
                 resume_cursor: None,
                 model: None,
                 effort: None,
+                mcp_url: None,
             };
             providers::list_models(provider, config).await
         })?;
@@ -243,6 +276,9 @@ impl AgentHub {
             .block_on(async move { inner.stop_session(&id).await });
         self.inner.turns.lock().unwrap().remove(thread_id);
         self.inner.deny_pending(thread_id);
+        if let Some(mcp) = self.inner.mcp.get() {
+            mcp.forget(thread_id);
+        }
         self.inner.store.lock().unwrap().delete_thread(thread_id)?;
         Ok(())
     }
@@ -372,8 +408,129 @@ impl AgentHub {
         }
     }
 
+    // ---- Editor context, command rules -----------------------------------------------
+
+    /// What the user is looking at in a project, for the Glassbox MCP tools.
+    pub fn set_editor_context(&self, project_id: &str, context: EditorContext) {
+        self.inner
+            .editor
+            .lock()
+            .unwrap()
+            .insert(project_id.to_owned(), context);
+    }
+
+    /// "Always allow" command rules for a project.
+    pub fn command_rules(&self, project_id: &str) -> Result<Vec<String>> {
+        Ok(self.inner.store.lock().unwrap().command_rules(project_id)?)
+    }
+
+    pub fn add_command_rule(&self, project_id: &str, pattern: &str) -> Result<()> {
+        let pattern = pattern.split_whitespace().collect::<Vec<_>>().join(" ");
+        if pattern.is_empty() || pattern == "*" {
+            return Err(AgentError::Unsupported(
+                "A rule needs a command, e.g. `cargo test *`.".into(),
+            ));
+        }
+        Ok(self
+            .inner
+            .store
+            .lock()
+            .unwrap()
+            .add_command_rule(project_id, &pattern)?)
+    }
+
+    pub fn remove_command_rule(&self, project_id: &str, pattern: &str) -> Result<()> {
+        Ok(self
+            .inner
+            .store
+            .lock()
+            .unwrap()
+            .remove_command_rule(project_id, pattern)?)
+    }
+
+    // ---- Checkpoints ------------------------------------------------------------------
+
+    /// Unified diff of a checkpoint item (one file, or all of them).
+    pub fn checkpoint_diff(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+        path: Option<&str>,
+    ) -> Result<String> {
+        let (project_id, root, before, after, _) = self.inner.checkpoint(thread_id, item_id)?;
+        Ok(self
+            .inner
+            .checkpoints
+            .diff(&project_id, &root, &before, &after, path)?)
+    }
+
+    /// Put files a turn changed back the way they were before it (all, or just `paths`).
+    /// Returns the reverted paths; the checkpoint item is updated to show them as reverted.
+    pub fn revert_checkpoint(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+        paths: Option<Vec<String>>,
+    ) -> Result<Vec<String>> {
+        let (project_id, root, before, after, mut item) =
+            self.inner.checkpoint(thread_id, item_id)?;
+        let restored = self.inner.checkpoints.restore(
+            &project_id,
+            &root,
+            &before,
+            &after,
+            paths.as_deref(),
+        )?;
+        if let ItemContent::Checkpoint { reverted, .. } = &mut item.content {
+            for path in &restored {
+                if !reverted.contains(path) {
+                    reverted.push(path.clone());
+                }
+            }
+        }
+        self.inner.persist_and_emit(thread_id, &item);
+        Ok(restored)
+    }
+
+    // ---- Run panel --------------------------------------------------------------------
+
+    /// Run a shell command in the project folder. Output arrives as `RunOutput` /
+    /// `RunFinished` events; returns the run id.
+    pub fn start_run(&self, project_id: &str, command: &str) -> Result<String> {
+        let command = command.trim();
+        if command.is_empty() {
+            return Err(AgentError::Unsupported("Type a command to run.".into()));
+        }
+        let cwd = self.inner.project_root(project_id)?;
+        let inner = Arc::clone(&self.inner);
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let spec_id = run_id.clone();
+        let command = command.to_owned();
+        self.runtime.block_on(async move {
+            let path = inner.env().await.path.clone();
+            let emitter = Arc::clone(&inner);
+            inner.runner.start(
+                RunSpec {
+                    run_id: spec_id,
+                    command,
+                    cwd,
+                    path,
+                },
+                move |event| emitter.emit(event),
+            )
+        })?;
+        Ok(run_id)
+    }
+
+    pub fn stop_run(&self, run_id: &str) {
+        let runner = Arc::clone(&self.inner.runner);
+        let run_id = run_id.to_owned();
+        self.runtime.spawn(async move { runner.stop(&run_id) });
+    }
+
     /// Stop every agent process (app quit).
     pub fn shutdown(&self) {
+        self.inner.runner.stop_all();
         let inner = Arc::clone(&self.inner);
         self.runtime.block_on(async move {
             inner.generations.lock().unwrap().clear();
@@ -416,6 +573,289 @@ impl Inner {
         let sink = self.sink.read().unwrap().clone();
         if let Some(sink) = sink {
             sink.emit(event);
+        }
+    }
+
+    fn project_root(&self, project_id: &str) -> Result<PathBuf> {
+        self.store
+            .lock()
+            .unwrap()
+            .project(project_id)?
+            .map(|p| PathBuf::from(p.root_path))
+            .ok_or_else(|| AgentError::Unsupported("This project no longer exists.".into()))
+    }
+
+    /// A checkpoint item with its project: (project id, root, before, after, item).
+    fn checkpoint(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+    ) -> Result<(String, PathBuf, String, String, TranscriptItem)> {
+        let row = self.thread_row(thread_id)?;
+        let root = self.project_root(&row.project_id)?;
+        let payload = self
+            .store
+            .lock()
+            .unwrap()
+            .item(thread_id, item_id)?
+            .ok_or_else(|| AgentError::Unsupported("That checkpoint no longer exists.".into()))?;
+        let item: TranscriptItem = serde_json::from_str(&payload)
+            .map_err(|e| AgentError::Protocol(format!("Unreadable checkpoint: {e}")))?;
+        match &item.content {
+            ItemContent::Checkpoint { before, after, .. } => {
+                let (before, after) = (before.clone(), after.clone());
+                Ok((row.project_id, root, before, after, item))
+            }
+            _ => Err(AgentError::Unsupported(
+                "That item isn't a checkpoint.".into(),
+            )),
+        }
+    }
+
+    /// Snapshot the project before a turn that may edit files.
+    async fn checkpoint_before_turn(self: &Arc<Self>, thread_id: &str) {
+        let Ok(row) = self.thread_row(thread_id) else {
+            return;
+        };
+        if PermissionLevel::parse(&row.permission_level) == Some(PermissionLevel::Explain) {
+            return;
+        }
+        let already = self
+            .turns
+            .lock()
+            .unwrap()
+            .get(thread_id)
+            .is_some_and(|t| t.checkpoint_before.is_some());
+        if already {
+            return;
+        }
+        let Ok(root) = self.project_root(&row.project_id) else {
+            return;
+        };
+        let inner = Arc::clone(self);
+        let project_id = row.project_id.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            inner
+                .checkpoints
+                .snapshot(&project_id, &root, "Before agent turn")
+        })
+        .await;
+        match snapshot {
+            Ok(Ok(id)) => {
+                if let Some(turn) = self.turns.lock().unwrap().get_mut(thread_id) {
+                    turn.checkpoint_before = Some(id);
+                }
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "checkpoint before turn failed"),
+            Err(error) => tracing::warn!(%error, "checkpoint task failed"),
+        }
+    }
+
+    /// After a turn: snapshot again and, if files changed, add a checkpoint to the transcript.
+    async fn checkpoint_after_turn(self: Arc<Self>, thread_id: String, before: String) {
+        let inner = Arc::clone(&self);
+        let id = thread_id.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<Option<TranscriptItem>> {
+            let row = inner.thread_row(&id)?;
+            let root = inner.project_root(&row.project_id)?;
+            let after = inner
+                .checkpoints
+                .snapshot(&row.project_id, &root, "After agent turn")?;
+            let files = inner
+                .checkpoints
+                .changes(&row.project_id, &root, &before, &after)?;
+            if files.is_empty() {
+                return Ok(None);
+            }
+            let files = files
+                .into_iter()
+                .map(|f| CheckpointFile {
+                    path: f.path,
+                    kind: match f.kind {
+                        ChangeKind::Added => FileChangeKind::Add,
+                        ChangeKind::Deleted => FileChangeKind::Delete,
+                        ChangeKind::Modified => FileChangeKind::Update,
+                    },
+                    additions: f.additions,
+                    deletions: f.deletions,
+                    binary: f.binary,
+                })
+                .collect();
+            Ok(Some(TranscriptItem {
+                id: format!("checkpoint-{}", uuid::Uuid::new_v4()),
+                content: ItemContent::Checkpoint {
+                    before,
+                    after,
+                    files,
+                    reverted: Vec::new(),
+                },
+                status: ItemStatus::Completed,
+                created_at: now_millis(),
+            }))
+        })
+        .await;
+        match result {
+            Ok(Ok(Some(item))) => self.persist_and_emit(&thread_id, &item),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "checkpoint after turn failed"),
+            Err(error) => tracing::warn!(%error, "checkpoint task failed"),
+        }
+    }
+
+    /// Does an "always allow" rule of this thread's project cover the command?
+    fn command_allowed(&self, thread_id: &str, command: &str) -> bool {
+        let Ok(row) = self.thread_row(thread_id) else {
+            return false;
+        };
+        let rules = self
+            .store
+            .lock()
+            .unwrap()
+            .command_rules(&row.project_id)
+            .unwrap_or_default();
+        rules.iter().any(|r| policy::command_matches(r, command))
+    }
+
+    // ---- MCP tools --------------------------------------------------------------------
+
+    fn mcp_tool(&self, thread_id: &str, tool: &str, args: &Value) -> ToolResult {
+        let Ok(row) = self.thread_row(thread_id) else {
+            return ToolResult::error("This conversation no longer exists.");
+        };
+        let Ok(root) = self.project_root(&row.project_id) else {
+            return ToolResult::error("This project no longer exists.");
+        };
+        let context = self
+            .editor
+            .lock()
+            .unwrap()
+            .get(&row.project_id)
+            .cloned()
+            .unwrap_or_default();
+        match tool {
+            "get_selection" => match context.selection {
+                Some(selection) => ToolResult::ok(
+                    serde_json::json!({
+                        "path": selection.path,
+                        "start_line": selection.start_line,
+                        "end_line": selection.end_line,
+                        "text": providers::clip(&selection.text, 20_000),
+                    })
+                    .to_string(),
+                ),
+                None => ToolResult::ok("The user has no code selected right now."),
+            },
+            "get_open_files" => ToolResult::ok(
+                serde_json::json!({
+                    "focused": context.active_path,
+                    "open": context.open_paths,
+                })
+                .to_string(),
+            ),
+            "highlight_code" => {
+                // Accept common aliases: models sometimes guess argument names.
+                let field = |names: &[&str]| names.iter().find_map(|n| args.get(*n)).cloned();
+                let Some(raw) = field(&["path", "file", "file_path", "filePath"])
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                else {
+                    return ToolResult::error("`path` is required.");
+                };
+                let root_text = root.to_string_lossy();
+                let path = raw
+                    .as_str()
+                    .strip_prefix(root_text.as_ref())
+                    .map(|p| p.trim_start_matches('/'))
+                    .unwrap_or(&raw)
+                    .trim_start_matches("./")
+                    .to_owned();
+                let absolute = match glassbox_core::fs::resolve(&root, &path) {
+                    Ok(absolute) if absolute.is_file() => absolute,
+                    _ => {
+                        return ToolResult::error(format!(
+                            "{raw} isn't a file in this project. Use a project-relative path."
+                        ));
+                    }
+                };
+                let line_count = std::fs::read(&absolute)
+                    .map(|bytes| bytes.iter().filter(|b| **b == b'\n').count() as u32 + 1)
+                    .unwrap_or(u32::MAX);
+                let number = |names: &[&str]| {
+                    field(names)
+                        .and_then(|v| match v {
+                            Value::Number(n) => n.as_u64(),
+                            Value::String(s) => s.trim().parse().ok(),
+                            _ => None,
+                        })
+                        .map(|n| n.min(u32::MAX as u64) as u32)
+                };
+                let Some(start) =
+                    number(&["start_line", "line", "start", "startLine"]).filter(|n| *n >= 1)
+                else {
+                    return ToolResult::error("`start_line` (1-based) is required.");
+                };
+                let end = number(&["end_line", "end", "endLine"])
+                    .unwrap_or(start)
+                    .max(1);
+                let (start, end) = (start.min(end), start.max(end));
+                if start > line_count {
+                    return ToolResult::error(format!("{path} has only {line_count} lines."));
+                }
+                let end = end.min(line_count);
+                self.emit(AgentEvent::HighlightCode {
+                    thread_id: thread_id.to_owned(),
+                    path: path.clone(),
+                    start_line: start,
+                    end_line: end,
+                    note: args["note"].as_str().map(|n| providers::clip(n, 200)),
+                });
+                ToolResult::ok(format!(
+                    "Highlighted {path}:{start}-{end} in the user's editor."
+                ))
+            }
+            "check_diagram" | "show_diagram" => {
+                let source = match &args["diagram"] {
+                    Value::String(text) => text.clone(),
+                    Value::Null => return ToolResult::error("`diagram` is required."),
+                    other => other.to_string(),
+                };
+                match glassbox_core::diagram::layout(&source) {
+                    Ok(layout) => {
+                        let kind = format!("{:?}", layout.kind).to_lowercase();
+                        let steps = if layout.has_authored_steps {
+                            format!("{} steps", layout.steps.len())
+                        } else {
+                            format!("{} steps (generated from the edges)", layout.steps.len())
+                        };
+                        let summary = format!(
+                            "{kind} diagram{} with {} nodes, {} edges and {steps}",
+                            layout
+                                .title
+                                .as_deref()
+                                .map(|t| format!(" \"{t}\""))
+                                .unwrap_or_default(),
+                            layout.nodes.len(),
+                            layout.edges.len(),
+                        );
+                        if tool == "show_diagram" {
+                            self.emit(AgentEvent::ShowDiagram {
+                                thread_id: thread_id.to_owned(),
+                                source,
+                                autoplay: args["autoplay"].as_bool().unwrap_or(false),
+                            });
+                            ToolResult::ok(format!("Showing the {summary} on the canvas."))
+                        } else {
+                            ToolResult::ok(format!("Valid: {summary}."))
+                        }
+                    }
+                    Err(glassbox_core::diagram::DiagramError::Incomplete) => ToolResult::error(
+                        "The diagram JSON is incomplete: a brace, bracket or quote isn't closed.",
+                    ),
+                    Err(glassbox_core::diagram::DiagramError::Invalid(message)) => {
+                        ToolResult::error(format!("Invalid diagram: {message}"))
+                    }
+                }
+            }
+            _ => ToolResult::error(format!("Unknown tool: {tool}")),
         }
     }
 
@@ -514,6 +954,7 @@ impl Inner {
             resume_cursor: row.resume_cursor.clone(),
             model: row.model.clone(),
             effort: row.effort.clone(),
+            mcp_url: self.mcp.get().map(|m| m.url_for(thread_id)),
         };
         let emitter = Emitter::new(thread_id.to_owned(), generation, self.events.clone());
         let session = Arc::new(Session::start(provider, config, emitter).await?);
@@ -545,6 +986,7 @@ impl Inner {
             turns.get(thread_id).and_then(|t| t.last_prompt.clone())
         };
         let Some(prompt) = prompt else { return };
+        self.checkpoint_before_turn(thread_id).await;
         let result = match self.ensure_session(thread_id).await {
             Ok(session) => {
                 self.emit(AgentEvent::ActivityChanged {
@@ -585,7 +1027,7 @@ impl Inner {
 
     /// End the current turn: report errors, mark idle, apply a deferred restart.
     fn finish_turn(self: &Arc<Self>, thread_id: &str, outcome: TurnOutcome) {
-        let restart = {
+        let (restart, checkpoint_before) = {
             let mut turns = self.turns.lock().unwrap();
             let turn = turns.entry(thread_id.to_owned()).or_default();
             let was_running = turn.running;
@@ -595,8 +1037,12 @@ impl Inner {
             if !was_running {
                 return;
             }
-            restart
+            (restart, turn.checkpoint_before.take())
         };
+        if let Some(before) = checkpoint_before {
+            let inner = Arc::clone(self);
+            tokio::spawn(inner.checkpoint_after_turn(thread_id.to_owned(), before));
+        }
         self.deny_pending(thread_id);
         if let TurnOutcome::Failed { message } = &outcome {
             self.persist_and_emit(
@@ -711,6 +1157,7 @@ async fn process_events(inner: Arc<Inner>, mut receiver: mpsc::UnboundedReceiver
                 tool,
                 title,
                 detail,
+                command,
                 respond,
             } => {
                 let level = inner
@@ -718,7 +1165,24 @@ async fn process_events(inner: Arc<Inner>, mut receiver: mpsc::UnboundedReceiver
                     .ok()
                     .and_then(|row| PermissionLevel::parse(&row.permission_level))
                     .unwrap_or(PermissionLevel::Explain);
-                match policy::decide(level, tool) {
+                let mut decision = policy::decide(level, tool);
+                // Exploring with find/ls/grep/rg/git log is reading, at every level.
+                if decision != Policy::Allow
+                    && tool == ToolKind::Execute
+                    && command.as_deref().is_some_and(policy::is_read_only_command)
+                {
+                    decision = Policy::Allow;
+                }
+                // "Always allow" rules skip the question (never the Explain mode refusal).
+                if decision == Policy::Ask
+                    && tool == ToolKind::Execute
+                    && command
+                        .as_deref()
+                        .is_some_and(|c| inner.command_allowed(&thread_id, c))
+                {
+                    decision = Policy::Allow;
+                }
+                match decision {
                     Policy::Allow => {
                         let _ = respond.send(PermissionDecision::AllowOnce);
                     }
@@ -745,6 +1209,8 @@ async fn process_events(inner: Arc<Inner>, mut receiver: mpsc::UnboundedReceiver
                                 tool,
                                 title,
                                 detail,
+                                suggested_rule: command.as_deref().map(policy::suggest_rule),
+                                command,
                             },
                         });
                     }
@@ -860,5 +1326,268 @@ async fn process_events(inner: Arc<Inner>, mut receiver: mpsc::UnboundedReceiver
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glassbox_core::store::NewProject;
+
+    struct Collect(Mutex<Vec<AgentEvent>>);
+    impl EventSink for Collect {
+        fn emit(&self, event: AgentEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    fn setup(
+        level: PermissionLevel,
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        AgentHub,
+        Arc<Collect>,
+        String,
+        String,
+    ) {
+        let project_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let root = project_dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {\n    run();\n}\n").unwrap();
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let project = store
+            .lock()
+            .unwrap()
+            .upsert_project(NewProject {
+                name: "p",
+                root_path: &root.to_string_lossy(),
+                is_git_repo: false,
+                origin_url: None,
+            })
+            .unwrap();
+        let hub = AgentHub::new(store, data_dir.path()).unwrap();
+        let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+        hub.set_sink(sink.clone());
+        let thread = hub
+            .create_thread(&project.id, Provider::ClaudeCode, level, None, None)
+            .unwrap();
+        (project_dir, data_dir, hub, sink, project.id, thread.id)
+    }
+
+    #[test]
+    fn checkpoints_diff_and_revert() {
+        let (project_dir, _data, hub, _sink, _project, thread) = setup(PermissionLevel::AutoEdit);
+        let root = project_dir.path().canonicalize().unwrap();
+        let inner = Arc::clone(&hub.inner);
+        inner.turns.lock().unwrap().insert(
+            thread.clone(),
+            TurnState {
+                running: true,
+                ..TurnState::default()
+            },
+        );
+        hub.runtime.block_on(inner.checkpoint_before_turn(&thread));
+        let before = inner.turns.lock().unwrap()[&thread]
+            .checkpoint_before
+            .clone()
+            .expect("snapshot taken");
+
+        // The "agent" edits one file and creates another.
+        std::fs::write(root.join("main.rs"), "fn main() {\n    run_fast();\n}\n").unwrap();
+        std::fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+        hub.runtime
+            .block_on(Arc::clone(&inner).checkpoint_after_turn(thread.clone(), before));
+
+        let items = hub.items(&thread).unwrap();
+        let item = items
+            .iter()
+            .find(|i| matches!(i.content, ItemContent::Checkpoint { .. }))
+            .expect("checkpoint item");
+        let ItemContent::Checkpoint { files, .. } = &item.content else {
+            unreachable!()
+        };
+        let mut paths: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.kind)).collect();
+        paths.sort_by_key(|(path, _)| *path);
+        assert_eq!(
+            paths,
+            vec![
+                ("main.rs", FileChangeKind::Update),
+                ("notes.md", FileChangeKind::Add)
+            ]
+        );
+
+        let diff = hub
+            .checkpoint_diff(&thread, &item.id, Some("main.rs"))
+            .unwrap();
+        assert!(diff.contains("-    run();") && diff.contains("+    run_fast();"));
+
+        let reverted = hub
+            .revert_checkpoint(&thread, &item.id, Some(vec!["notes.md".into()]))
+            .unwrap();
+        assert_eq!(reverted, vec!["notes.md"]);
+        assert!(!root.join("notes.md").exists());
+        hub.revert_checkpoint(&thread, &item.id, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("main.rs")).unwrap(),
+            "fn main() {\n    run();\n}\n"
+        );
+        let items = hub.items(&thread).unwrap();
+        let ItemContent::Checkpoint { reverted, .. } =
+            &items.iter().find(|i| i.id == item.id).unwrap().content
+        else {
+            unreachable!()
+        };
+        assert_eq!(reverted.len(), 2);
+    }
+
+    #[test]
+    fn explain_mode_takes_no_checkpoints() {
+        let (_project_dir, _data, hub, _sink, _project, thread) = setup(PermissionLevel::Explain);
+        let inner = Arc::clone(&hub.inner);
+        inner.turns.lock().unwrap().insert(
+            thread.clone(),
+            TurnState {
+                running: true,
+                ..TurnState::default()
+            },
+        );
+        hub.runtime.block_on(inner.checkpoint_before_turn(&thread));
+        assert!(
+            inner.turns.lock().unwrap()[&thread]
+                .checkpoint_before
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mcp_tools_and_command_rules() {
+        let (_project_dir, _data, hub, sink, project, thread) = setup(PermissionLevel::Ask);
+        let inner = Arc::clone(&hub.inner);
+        let call = |tool: &str, args: Value| inner.mcp_tool(&thread, tool, &args);
+
+        assert!(
+            call("get_selection", Value::Null)
+                .text
+                .contains("no code selected")
+        );
+        hub.set_editor_context(
+            &project,
+            EditorContext {
+                active_path: Some("main.rs".into()),
+                open_paths: vec!["main.rs".into()],
+                selection: Some(SelectionContext {
+                    path: "main.rs".into(),
+                    start_line: 2,
+                    end_line: 2,
+                    text: "    run();".into(),
+                }),
+            },
+        );
+        assert!(call("get_selection", Value::Null).text.contains("run();"));
+        assert!(
+            call("get_open_files", Value::Null)
+                .text
+                .contains("\"focused\":\"main.rs\"")
+        );
+
+        let result = call(
+            "highlight_code",
+            serde_json::json!({ "path": "./main.rs", "start_line": 3, "end_line": 2 }),
+        );
+        assert!(!result.is_error, "{}", result.text);
+        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(
+            e,
+            AgentEvent::HighlightCode { path, start_line: 2, end_line: 3, .. } if path == "main.rs"
+        )));
+        assert!(
+            call(
+                "highlight_code",
+                serde_json::json!({ "path": "../etc/passwd", "start_line": 1 })
+            )
+            .is_error
+        );
+        assert!(
+            !call(
+                "highlight_code",
+                serde_json::json!({ "file": "main.rs", "line": "2" })
+            )
+            .is_error
+        );
+        assert!(
+            call(
+                "highlight_code",
+                serde_json::json!({ "path": "main.rs", "start_line": 99 })
+            )
+            .is_error
+        );
+
+        let ok = call(
+            "check_diagram",
+            serde_json::json!({ "diagram": { "nodes": ["a", "b"], "edges": ["a -> b"] } }),
+        );
+        assert!(!ok.is_error && ok.text.contains("2 nodes"), "{}", ok.text);
+        assert!(
+            call(
+                "check_diagram",
+                serde_json::json!({ "diagram": "{\"nodes\": [" })
+            )
+            .is_error
+        );
+        assert!(
+            !call(
+                "show_diagram",
+                serde_json::json!({ "diagram": "{\"nodes\":[\"x\"]}" })
+            )
+            .is_error
+        );
+        assert!(
+            sink.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ShowDiagram { .. }))
+        );
+
+        assert!(!inner.command_allowed(&thread, "cargo test --lib"));
+        hub.add_command_rule(&project, "cargo  test *").unwrap();
+        assert!(inner.command_allowed(&thread, "cargo test --lib"));
+        assert!(!inner.command_allowed(&thread, "cargo test; rm -rf /"));
+        assert!(hub.add_command_rule(&project, " * ").is_err());
+        assert_eq!(hub.command_rules(&project).unwrap(), vec!["cargo test *"]);
+    }
+
+    #[test]
+    fn run_panel_streams_output() {
+        let (_project_dir, _data, hub, sink, project, _thread) = setup(PermissionLevel::Ask);
+        let run = hub
+            .start_run(&project, "printf 'hi from run'; exit 2")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let finished = sink.0.lock().unwrap().iter().find_map(|e| match e {
+                AgentEvent::RunFinished {
+                    run_id, exit_code, ..
+                } if *run_id == run => Some(*exit_code),
+                _ => None,
+            });
+            if let Some(code) = finished {
+                assert_eq!(code, Some(2));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "run never finished");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let output: String = sink
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::RunOutput { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(output, "hi from run");
     }
 }

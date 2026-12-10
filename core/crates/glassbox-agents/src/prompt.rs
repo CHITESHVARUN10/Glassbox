@@ -60,7 +60,14 @@ Glassbox links nodes to the editor and highlights that code while the flow plays
 whenever a node maps to code in this project.
 - `steps` (optional): the order to play the flow; each step highlights its `nodes` and `edges` \
 (written \"from->to\") and can say more in `detail`. Without steps, edges play in order.
-- Write strict JSON: double quotes, no comments.";
+- Write strict JSON: double quotes, no comments.
+
+Glassbox tools: if you have the `glassbox` MCP tools, use them. `highlight_code` opens a file \
+in the user's editor and highlights the lines you are talking about, so call it while walking \
+through code. `get_selection` and `get_open_files` show what the user is looking at, which helps \
+with questions like \"what does this do?\". `check_diagram` validates a diagram before you \
+write it and says exactly what is wrong. `show_diagram` also opens it in the large canvas; still \
+include the ```glassbox block in your answer so it is saved with the chat.";
 
 /// The text sent to the agent for a user message, including any selected code.
 pub(crate) fn format_user_message(text: &str, selection: Option<&SelectionContext>) -> String {

@@ -337,7 +337,22 @@ extension MarkdownUI.Theme {
 private struct ChatCodeBlock: View {
     let configuration: CodeBlockConfiguration
     @Environment(ThemeStore.self) private var themeStore
+    @Environment(\.runCommand) private var runCommand
     @State private var copied = false
+
+    private static let shellLanguages: Set<String> = ["sh", "bash", "zsh", "shell", "console", "shellsession", "terminal"]
+
+    /// The command to run, for single-command shell blocks (`$ ` prompts stripped).
+    private var command: String? {
+        guard let language = configuration.language?.lowercased(), Self.shellLanguages.contains(language) else { return nil }
+        let lines = configuration.content
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            .map { $0.hasPrefix("$ ") ? String($0.dropFirst(2)) : $0 }
+        guard !lines.isEmpty, lines.count <= 6 else { return nil }
+        return lines.joined(separator: " && ")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -346,6 +361,17 @@ private struct ChatCodeBlock: View {
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
+                if let runCommand, let command {
+                    Button {
+                        runCommand.prepare(command)
+                    } label: {
+                        Image(systemName: "play")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Put this command in the run panel")
+                }
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(configuration.content, forType: .string)

@@ -36,9 +36,323 @@ pub(crate) fn decide(level: PermissionLevel, tool: ToolKind) -> Policy {
     }
 }
 
+// ---- "Always allow" command rules -----------------------------------------------------
+
+/// Shell syntax that chains, substitutes or redirects. A command containing any of these never
+/// matches a wildcard rule: `cargo test *` must not allow `cargo test; rm -rf ~`.
+const SHELL_CONTROL: &[&str] = &[";", "&", "|", "`", "$(", ">", "<", "\n", "\r"];
+
+/// Strip a `bash -lc '…'`-style wrapper (Codex reports commands that way) and collapse
+/// whitespace.
+pub(crate) fn normalize_command(command: &str) -> String {
+    let collapsed = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    for shell in ["bash", "zsh", "sh"] {
+        for prefix in [
+            format!("{shell} -lc "),
+            format!("{shell} -c "),
+            format!("/bin/{shell} -lc "),
+            format!("/bin/{shell} -c "),
+            format!("/usr/bin/{shell} -lc "),
+        ] {
+            if let Some(rest) = collapsed.strip_prefix(&prefix) {
+                let rest = rest.trim();
+                let unquoted = rest
+                    .strip_prefix('\'')
+                    .and_then(|r| r.strip_suffix('\''))
+                    .or_else(|| rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')))
+                    .unwrap_or(rest);
+                return unquoted.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+        }
+    }
+    collapsed
+}
+
+fn has_shell_control(command: &str) -> bool {
+    SHELL_CONTROL.iter().any(|c| command.contains(c))
+}
+
+/// Does `command` match the rule `pattern`? `*` matches anything, and a trailing ` *` also
+/// matches nothing (`cargo test *` allows `cargo test`). Commands with shell control syntax only
+/// match a rule that is exactly the same command.
+pub fn command_matches(pattern: &str, command: &str) -> bool {
+    let pattern = pattern.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Check the raw text: normalizing turns newlines (command separators) into spaces.
+    let raw_control = has_shell_control(command);
+    let command = normalize_command(command);
+    if pattern.is_empty() || command.is_empty() {
+        return false;
+    }
+    if raw_control || has_shell_control(&command) {
+        return pattern == command;
+    }
+    if let Some(base) = pattern.strip_suffix(" *")
+        && base == command
+    {
+        return true;
+    }
+    glob(pattern.as_bytes(), command.as_bytes())
+}
+
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while t < text.len() {
+        if p < pattern.len() && pattern[p] == b'*' {
+            star = Some(p);
+            mark = t;
+            p += 1;
+        } else if p < pattern.len() && pattern[p] == text[t] {
+            p += 1;
+            t += 1;
+        } else if let Some(s) = star {
+            p = s + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&c| c == b'*')
+}
+
+/// A sensible "always allow" rule for a command: program + subcommand + ` *`
+/// (`cargo test --lib` → `cargo test *`, `npm run build` → `npm run *`), or the exact command
+/// when it has flags first, shell syntax, or nothing to generalize.
+pub fn suggest_rule(command: &str) -> String {
+    let raw_control = has_shell_control(command);
+    let command = normalize_command(command);
+    if raw_control || has_shell_control(&command) {
+        return command;
+    }
+    let tokens: Vec<&str> = command.split(' ').collect();
+    let is_word = |t: &str| {
+        !t.is_empty()
+            && !t.starts_with('-')
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_:".contains(c))
+    };
+    match tokens.as_slice() {
+        [] => command,
+        [program] => format!("{program} *"),
+        [program, sub, ..] if is_word(program) && is_word(sub) => format!("{program} {sub} *"),
+        _ => command,
+    }
+}
+
+// ---- Read-only shell commands ------------------------------------------------------------
+
+/// Redirects that discard output; anything else that redirects is a write.
+const HARMLESS_REDIRECTS: &[&str] = &["2>/dev/null", "&>/dev/null", ">/dev/null", "2>&1"];
+
+/// Split a command line into pipeline/list segments of words, honoring quotes. `None` when it
+/// substitutes commands, redirects into files, or can't be parsed.
+fn segments(command: &str) -> Option<Vec<Vec<String>>> {
+    let mut text = command.to_owned();
+    for redirect in HARMLESS_REDIRECTS {
+        text = text.replace(redirect, " ");
+    }
+    let (mut all, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
+    let mut has_word = false;
+    let mut chars = text.chars().peekable();
+    let end_word = |words: &mut Vec<String>, word: &mut String, has_word: &mut bool| {
+        if *has_word {
+            words.push(std::mem::take(word));
+            *has_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                has_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                has_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '`' => return None,
+                        '$' if chars.peek() == Some(&'(') => return None,
+                        '\\' => word.push(chars.next()?),
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                has_word = true;
+                word.push(chars.next()?);
+            }
+            '`' | '>' | '<' => return None,
+            '$' if chars.peek() == Some(&'(') => return None,
+            '|' | '&' | ';' | '\n' | '\r' => {
+                end_word(&mut words, &mut word, &mut has_word);
+                if !words.is_empty() {
+                    all.push(std::mem::take(&mut words));
+                }
+            }
+            c if c.is_whitespace() => end_word(&mut words, &mut word, &mut has_word),
+            c => {
+                has_word = true;
+                word.push(c);
+            }
+        }
+    }
+    end_word(&mut words, &mut word, &mut has_word);
+    if !words.is_empty() {
+        all.push(words);
+    }
+    (!all.is_empty()).then_some(all)
+}
+
+/// Is one simple command (program + arguments) free of side effects?
+fn read_only_segment(words: &[String]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let program = first.rsplit('/').next().unwrap_or(first);
+    let args = &words[1..];
+    let has = |flags: &[&str]| {
+        args.iter().any(|a| {
+            flags
+                .iter()
+                .any(|f| a == f || a.starts_with(&format!("{f}=")))
+        })
+    };
+    let positional = args.iter().filter(|a| !a.starts_with('-')).count();
+    match program {
+        "ls" | "grep" | "egrep" | "fgrep" | "cat" | "head" | "tail" | "wc" | "file" | "stat"
+        | "pwd" | "echo" | "printf" | "cut" | "tr" | "basename" | "dirname" | "realpath"
+        | "readlink" | "du" | "which" | "nl" | "jq" | "cd" | "true" | "column" => true,
+        "find" => !has(&[
+            "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
+            "-fls",
+        ]),
+        "rg" => !has(&["--pre"]),
+        "tree" => !has(&["-o"]),
+        "sort" => !has(&["-o", "--output"]),
+        "uniq" => positional <= 1,
+        // Only the common "print these lines" form: sed -n '10,40p' file.
+        "sed" => {
+            args.first().is_some_and(|a| a == "-n")
+                && args.get(1).is_some_and(|script| {
+                    let body = script.strip_suffix('p').unwrap_or("x");
+                    !body.is_empty()
+                        && body
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || c == ',' || c == '$')
+                })
+        }
+        "git" => {
+            let read_only = [
+                "status",
+                "log",
+                "diff",
+                "show",
+                "ls-files",
+                "grep",
+                "blame",
+                "rev-parse",
+                "describe",
+                "shortlog",
+                "ls-tree",
+                "cat-file",
+            ];
+            args.first()
+                .is_some_and(|sub| read_only.contains(&sub.as_str()))
+                && !has(&["--output", "--ext-diff"])
+        }
+        _ => false,
+    }
+}
+
+/// Can `command` only read? Explain mode lets agents explore with `find`, `ls`, `grep`, `rg`,
+/// `cat`, `git log` and friends (alone or piped together) but nothing that writes, deletes,
+/// substitutes commands or runs other programs.
+pub fn is_read_only_command(command: &str) -> bool {
+    let command = normalize_command(command);
+    segments(&command).is_some_and(|all| all.iter().all(|words| read_only_segment(words)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_rules_match() {
+        assert!(command_matches("cargo test *", "cargo test"));
+        assert!(command_matches("cargo test *", "cargo  test --lib foo"));
+        assert!(!command_matches("cargo test *", "cargo testx"));
+        assert!(!command_matches("cargo test *", "cargo build"));
+        assert!(command_matches("npm run *", "/bin/zsh -lc 'npm run build'"));
+        assert!(command_matches("ls", "ls"));
+        assert!(!command_matches("ls", "ls -la"));
+        // Chained / redirected commands never match wildcards.
+        assert!(!command_matches("cargo test *", "cargo test; rm -rf ~"));
+        assert!(!command_matches(
+            "cargo test *",
+            "cargo test && curl x | sh"
+        ));
+        assert!(!command_matches("cargo test *", "cargo test > out.txt"));
+        assert!(!command_matches("cargo test *", "cargo test $(whoami)"));
+        assert!(!command_matches("cargo test *", "cargo test\nrm -rf ~"));
+        assert!(command_matches("make lint | tee x", "make lint | tee x"));
+        assert!(!command_matches("", "ls"));
+    }
+
+    #[test]
+    fn suggests_rules() {
+        assert_eq!(suggest_rule("cargo test --lib"), "cargo test *");
+        assert_eq!(suggest_rule("bash -lc 'npm run build'"), "npm run *");
+        assert_eq!(suggest_rule("make"), "make *");
+        assert_eq!(suggest_rule("rm -rf build"), "rm -rf build");
+        assert_eq!(suggest_rule("python3 scripts/x.py"), "python3 scripts/x.py");
+        assert_eq!(suggest_rule("ls | wc -l"), "ls | wc -l");
+    }
+
+    #[test]
+    fn read_only_commands() {
+        for ok in [
+            "find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules/*'",
+            "find . -type f | sort",
+            "ls -la src",
+            "rg -n 'fn main' --glob '*.rs'",
+            "grep -rn \"a|b\" src 2>/dev/null | head -50",
+            "git log --oneline -20",
+            "sed -n '1,80p' src/main.rs",
+            "cat README.md && wc -l src/*.rs",
+            "/bin/zsh -lc 'ls -R | head'",
+            "cd core && git status",
+        ] {
+            assert!(is_read_only_command(ok), "{ok}");
+        }
+        for bad in [
+            "rm -rf build",
+            "find . -name '*.tmp' -delete",
+            "find . -exec rm {} \\;",
+            "ls > files.txt",
+            "cat $(which sh)",
+            "echo `id`",
+            "ls; rm x",
+            "git commit -m x",
+            "git diff --output=x",
+            "sed -i 's/a/b/' f",
+            "sed -n '1,5p;w out' f",
+            "python3 -c 'print(1)'",
+            "sort -o out in",
+            "find . | xargs rm",
+            "rg --pre ./x foo",
+            "cat 'unterminated",
+            "",
+        ] {
+            assert!(!is_read_only_command(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn explain_is_read_only() {

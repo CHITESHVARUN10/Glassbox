@@ -8,13 +8,28 @@ final class WorkspaceModel {
     let project: ProjectRecord
     let fileTree: FileTreeModel
     let assistant: AssistantModel
+    let run: RunModel
     private let core: CoreService
 
     private(set) var documents: [EditorDocument] = []
     var activeDocumentID: String?
     var showsAssistant = true
     /// The diagram open in the explain canvas above the editor.
-    var diagram: DiagramPresentation?
+    var diagram: DiagramPresentation? {
+        didSet {
+            if diagram != nil { changes = nil }
+            if diagram?.id != oldValue?.id { diagramShowsCode = false }
+        }
+    }
+    /// Show the editor under the diagram (by default the diagram gets the whole area).
+    var diagramShowsCode = false
+    /// A turn's changes open for review above the editor (replaces the canvas).
+    var changes: ChangeReview? {
+        didSet { if changes != nil { diagram = nil } }
+    }
+    var showsRunPanel = false
+    /// What an agent said about the code it highlighted, shown briefly over the editor.
+    var codeNote: CodeNote?
     /// Document waiting for a save / discard decision before closing.
     var documentPendingClose: EditorDocument?
     var errorMessage: String?
@@ -24,6 +39,10 @@ final class WorkspaceModel {
         self.core = core
         fileTree = FileTreeModel(projectID: project.id, core: core)
         assistant = AssistantModel(projectID: project.id, center: agents, core: core)
+        run = RunModel(projectID: project.id, core: core, center: agents)
+        agents.setWorkspaceHandler(projectID: project.id) { [weak self] signal in
+            self?.handle(signal)
+        }
     }
 
     var activeDocument: EditorDocument? {
@@ -136,8 +155,18 @@ final class WorkspaceModel {
         )
     }
 
-    /// Opens a file mentioned by an agent and highlights the lines.
-    func reveal(path: String, lines: ClosedRange<Int>?) async {
+    /// Tell the agents' Glassbox MCP tools what the user is looking at.
+    func publishEditorContext() {
+        core.setEditorContext(projectID: project.id, context: EditorContext(
+            activePath: activeDocument?.relativePath,
+            openPaths: documents.map(\.id),
+            selection: selectionContext()
+        ))
+    }
+
+    /// Opens a file and scrolls to the lines: selecting them (links the user clicks) or only
+    /// tinting them (`selects: false`, for agents pointing at code and diagram steps).
+    func reveal(path: String, lines: ClosedRange<Int>?, selects: Bool = true) async {
         var relative = path
         let root = project.rootPath.hasSuffix("/") ? project.rootPath : project.rootPath + "/"
         if relative.hasPrefix(root) { relative.removeFirst(root.count) }
@@ -152,7 +181,66 @@ final class WorkspaceModel {
         guard !isDirectory.boolValue else { return }
         await openFile(at: relative)
         guard let lines, let document = documents.first(where: { $0.id == relative }) else { return }
-        document.revealRequest = RevealRequest(lines: lines)
+        document.revealRequest = RevealRequest(lines: lines, selects: selects)
+    }
+
+    /// Up to 16 lines of a file around `lines`, from the open tab if there is one.
+    func snippet(path: String, lines: ClosedRange<Int>?) async -> [(number: Int, text: String)]? {
+        var relative = path
+        let root = project.rootPath.hasSuffix("/") ? project.rootPath : project.rootPath + "/"
+        if relative.hasPrefix(root) { relative.removeFirst(root.count) }
+        if relative.hasPrefix("./") { relative.removeFirst(2) }
+        let text: String
+        if let document = documents.first(where: { $0.id == relative }) {
+            text = document.text
+        } else if let file = try? await core.readFile(projectID: project.id, relativePath: relative) {
+            text = file.text
+        } else {
+            return nil
+        }
+        let all = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let range = lines ?? 1...min(all.count, 12)
+        let start = max(1, range.lowerBound)
+        let end = min(all.count, range.upperBound, start + 15)
+        guard start <= end else { return nil }
+        return (start...end).map { ($0, String(all[$0 - 1]).replacingOccurrences(of: "\t", with: "    ")) }
+    }
+
+    // MARK: Agent requests
+
+    private func handle(_ signal: WorkspaceSignal) {
+        switch signal {
+        case .highlight(let path, let lines, let note):
+            Task {
+                await reveal(path: path, lines: lines, selects: false)
+                let label = note.flatMap { $0.isEmpty ? nil : $0 }
+                codeNote = CodeNote(path: path, lines: lines, text: label)
+            }
+        case .showDiagram(let source, let autoplay):
+            if case .ready(let layout) = DiagramCache.outcome(for: source) {
+                diagram = DiagramPresentation(layout: layout, source: source, autoplay: autoplay)
+            }
+        }
+    }
+
+    // MARK: Checkpoints
+
+    func review(threadID: String, itemID: String, path: String?) {
+        changes = ChangeReview(threadID: threadID, itemID: itemID, selectedPath: path)
+    }
+
+    func checkpointDiff(threadID: String, itemID: String, path: String?) async throws -> String {
+        try await core.checkpointDiff(threadID: threadID, itemID: itemID, path: path)
+    }
+
+    /// Put files a turn changed back (all, or `paths`), then reload them in the editor.
+    func revert(threadID: String, itemID: String, paths: [String]?) async {
+        do {
+            _ = try await core.revertCheckpoint(threadID: threadID, itemID: itemID, paths: paths)
+        } catch {
+            errorMessage = "Couldn't revert: \(error.userMessage)"
+        }
+        await syncWithDisk()
     }
 
     /// After an agent turn: refresh the tree and reload open files the agent changed on disk.
@@ -160,9 +248,26 @@ final class WorkspaceModel {
     func syncWithDisk() async {
         await fileTree.refresh()
         for document in documents where !document.isDirty && document.unavailableReason == nil {
-            guard let file = try? await core.readFile(projectID: project.id, relativePath: document.relativePath),
-                  !document.isDirty, file.text != document.text else { continue }
+            let file: TextFile
+            do {
+                file = try await core.readFile(projectID: project.id, relativePath: document.relativePath)
+            } catch let error as GlassboxError {
+                // Deleted on disk (e.g. a reverted new file): close its clean tab.
+                if case .NotFound = error, !document.isDirty { close(document) }
+                continue
+            } catch {
+                continue
+            }
+            guard !document.isDirty, file.text != document.text else { continue }
             document.reloadFromDisk(file.text)
         }
     }
+}
+
+/// A short note an agent attached to highlighted code.
+struct CodeNote: Equatable, Identifiable {
+    let id = UUID()
+    let path: String
+    let lines: ClosedRange<Int>
+    let text: String?
 }

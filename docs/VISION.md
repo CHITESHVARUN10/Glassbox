@@ -145,9 +145,13 @@ Rust core (static lib / xcframework)
    animated diagrams (flow, sequence, cards) inline in chat, the explain canvas above the editor
    with step playback that highlights code, and two-way diagram ↔ code linking. Theme families,
    custom themes and typography settings landed here too. The MCP server moved to milestone 4.
-4. **Polish:** edit checkpoints + one-click revert, command allowlists, run/output panel, the
-   Glassbox MCP server (`highlight_code`, `get_selection`, diagram validation feedback), DMG
-   packaging, auto-update (Sparkle).
+4. ✅ **Polish:** edit checkpoints + one-click revert (shadow git repo per project), "always
+   allow" command rules, read-only commands allowed in Explain, run/output panel, the Glassbox MCP
+   server (`highlight_code`, `get_selection`, `get_open_files`, `check_diagram`, `show_diagram`,
+   served over local streamable HTTP to all three agents), the explain canvas as the main view
+   with a walkthrough column, grouped tool activity, a usage gauge, and DMG packaging.
+   Auto-update (Sparkle) is deferred until there's a Developer ID, notarization and a place to
+   host the appcast.
 5. **Later:** OpenCode, git commit comparison, importing terminal sessions, domain animation
    templates (networking, crypto, DB queries, …).
 

@@ -35,7 +35,12 @@ pub(crate) struct SessionConfig {
     pub resume_cursor: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// URL of Glassbox's MCP server for this thread (streamable HTTP), attached to the session.
+    pub mcp_url: Option<String>,
 }
+
+/// Name of Glassbox's own MCP server in every agent's tool list.
+pub(crate) const MCP_SERVER_NAME: &str = "glassbox";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeltaKind {
@@ -63,6 +68,8 @@ pub(crate) enum ProviderEvent {
         tool: ToolKind,
         title: String,
         detail: Option<String>,
+        /// The shell command, for command requests (matched against "always allow" rules).
+        command: Option<String>,
         respond: oneshot::Sender<PermissionDecision>,
     },
     TurnCompleted(TurnOutcome),
@@ -128,12 +135,14 @@ impl Emitter {
         tool: ToolKind,
         title: String,
         detail: Option<String>,
+        command: Option<String>,
     ) -> PermissionDecision {
         let (respond, rx) = oneshot::channel();
         self.emit(ProviderEvent::Permission {
             tool,
             title,
             detail,
+            command,
             respond,
         });
         rx.await.unwrap_or(PermissionDecision::Deny)

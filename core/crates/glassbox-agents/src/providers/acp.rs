@@ -18,9 +18,13 @@ use std::{
 use serde_json::{Value, json};
 use tokio::{process::Child, sync::mpsc};
 
-use super::{DeltaKind, Emitter, ProviderEvent, SessionConfig, StderrTail, clip, spawn_child};
+use super::{
+    DeltaKind, Emitter, MCP_SERVER_NAME, ProviderEvent, SessionConfig, StderrTail, clip,
+    spawn_child,
+};
 use crate::{
     AgentError, Result,
+    mcp::is_glassbox_tool_title,
     prompt::GLASSBOX_INSTRUCTIONS,
     rpc::{Incoming, RpcClient},
     types::{
@@ -93,6 +97,14 @@ impl AcpSession {
             .map_err(|e| AgentError::Spawn(stderr.summary().unwrap_or_else(|| e.to_string())))?;
         let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
         let cwd = config.cwd.to_string_lossy().into_owned();
+        let supports_http_mcp =
+            init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
+        let mcp_servers = match &config.mcp_url {
+            Some(url) if supports_http_mcp => json!([{
+                "type": "http", "name": MCP_SERVER_NAME, "url": url, "headers": [],
+            }]),
+            _ => json!([]),
+        };
 
         let mut resumed = None;
         if let Some(cursor) = config.resume_cursor.as_ref().filter(|_| can_load) {
@@ -100,7 +112,7 @@ impl AcpSession {
             let result = rpc
                 .request(
                     "session/load",
-                    json!({ "sessionId": cursor, "cwd": cwd, "mcpServers": [] }),
+                    json!({ "sessionId": cursor, "cwd": cwd, "mcpServers": mcp_servers }),
                 )
                 .await;
             state.lock().unwrap().replaying = false;
@@ -123,7 +135,10 @@ impl AcpSession {
             Some(id) => (id, false),
             None => {
                 let response = rpc
-                    .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+                    .request(
+                        "session/new",
+                        json!({ "cwd": cwd, "mcpServers": mcp_servers }),
+                    )
                     .await
                     .map_err(|e| AgentError::Spawn(sign_in_hint(&init, e)))?;
                 let id = response["sessionId"]
@@ -294,6 +309,9 @@ fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: 
                 if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty()) {
                     entry.title = title.to_owned();
                 }
+                if is_glassbox_tool_title(&entry.title) {
+                    entry.tool = ToolKind::Read;
+                }
                 if let Some(path) = update["locations"][0]["path"].as_str() {
                     entry.detail = Some(relative(path, root));
                 }
@@ -331,6 +349,21 @@ fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: 
         }
         _ => {}
     }
+}
+
+/// Text of a file inside the agent's own data folder (`~/.gemini`), read-only. Anything else
+/// goes through the project sandbox.
+fn agent_own_file(path: &str) -> Option<String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let base = home.join(".gemini").canonicalize().ok()?;
+    let file = Path::new(path).canonicalize().ok()?;
+    if !file.starts_with(&base) || !file.is_file() {
+        return None;
+    }
+    if file.metadata().ok()?.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    std::fs::read_to_string(file).ok()
 }
 
 fn tool_kind(kind: &str) -> ToolKind {
@@ -397,7 +430,7 @@ async fn handle_request(
             let known = call["toolCallId"]
                 .as_str()
                 .and_then(|id| state.lock().unwrap().tools.get(id).cloned());
-            let tool = call["kind"]
+            let mut tool = call["kind"]
                 .as_str()
                 .map(tool_kind)
                 .or(known.as_ref().map(|t| t.tool))
@@ -407,10 +440,30 @@ async fn handle_request(
                 .map(str::to_owned)
                 .or(known.as_ref().map(|t| t.title.clone()))
                 .unwrap_or_else(|| "Allow this action?".into());
+            // Glassbox's own MCP tools only read.
+            if is_glassbox_tool_title(&title) {
+                tool = ToolKind::Read;
+            }
             let detail = call["locations"][0]["path"]
                 .as_str()
                 .map(|p| relative(p, root));
-            let decision = emitter.request_permission(tool, title, detail).await;
+            // Antigravity sends no rawInput; its title is the command line.
+            let command = (tool == ToolKind::Execute)
+                .then(|| match &call["rawInput"]["command"] {
+                    Value::String(command) => Some(command.clone()),
+                    Value::Array(parts) => Some(
+                        parts
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    _ => Some(title.clone()),
+                })
+                .flatten();
+            let decision = emitter
+                .request_permission(tool, title, detail, command)
+                .await;
 
             let options = params["options"].as_array().cloned().unwrap_or_default();
             let pick = |kinds: &[&str]| {
@@ -433,22 +486,24 @@ async fn handle_request(
             let _ = rpc.respond(id, json!({ "outcome": outcome })).await;
         }
         "fs/read_text_file" => {
-            let result = project_relative(params["path"].as_str().unwrap_or_default(), root)
-                .and_then(|rel| {
+            let path = params["path"].as_str().unwrap_or_default();
+            // The agent's own files (Antigravity keeps MCP tool schemas under ~/.gemini).
+            let result = match agent_own_file(path) {
+                Some(text) => Ok(text),
+                None => project_relative(path, root).and_then(|rel| {
                     glassbox_core::fs::read_text_file(
                         root,
                         &rel,
                         glassbox_core::fs::DEFAULT_MAX_FILE_BYTES,
                     )
+                    .map(|file| file.text)
                     .map_err(|e| e.to_string())
-                });
+                }),
+            };
             match result {
-                Ok(file) => {
-                    let content = slice_lines(
-                        &file.text,
-                        params["line"].as_u64(),
-                        params["limit"].as_u64(),
-                    );
+                Ok(text) => {
+                    let content =
+                        slice_lines(&text, params["line"].as_u64(), params["limit"].as_u64());
                     let _ = rpc.respond(id, json!({ "content": content })).await;
                 }
                 Err(message) => {
@@ -528,6 +583,7 @@ mod tests {
             resume_cursor: None,
             model: None,
             effort: None,
+            mcp_url: None,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
         let session =

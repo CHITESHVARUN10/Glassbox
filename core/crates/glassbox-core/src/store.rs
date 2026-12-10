@@ -69,6 +69,13 @@ const MIGRATIONS: &[&str] = &[
     );",
     // v3: reasoning effort per thread
     "ALTER TABLE agent_threads ADD COLUMN effort TEXT;",
+    // v4: per-project "always allow" command rules
+    "CREATE TABLE command_rules (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        pattern    TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (project_id, pattern)
+    );",
 ];
 
 /// A persisted agent conversation. Enum-like fields are stored as strings; the agents crate
@@ -314,6 +321,45 @@ impl Store {
         let rows = stmt.query_map([thread_id], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
+
+    /// One transcript item's payload.
+    pub fn item(&self, thread_id: &str, item_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT payload FROM agent_items WHERE thread_id = ?1 AND id = ?2",
+                [thread_id, item_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    // ---- Command rules ----------------------------------------------------------------
+
+    /// "Always allow" command patterns for a project, oldest first.
+    pub fn command_rules(&self, project_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT pattern FROM command_rules WHERE project_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = stmt.query_map([project_id], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn add_command_rule(&self, project_id: &str, pattern: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO command_rules (project_id, pattern, created_at) VALUES (?1, ?2, ?3)",
+            params![project_id, pattern, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_command_rule(&self, project_id: &str, pattern: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM command_rules WHERE project_id = ?1 AND pattern = ?2",
+            [project_id, pattern],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -397,6 +443,25 @@ mod tests {
         store.remove_project(&project.id).unwrap();
         assert!(store.thread("t1").unwrap().is_none());
         assert!(store.items("t1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn command_rules() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project(new("a", "/a")).unwrap();
+        store.add_command_rule(&project.id, "cargo test *").unwrap();
+        store.add_command_rule(&project.id, "npm run *").unwrap();
+        store.add_command_rule(&project.id, "cargo test *").unwrap();
+        assert_eq!(
+            store.command_rules(&project.id).unwrap(),
+            vec!["cargo test *", "npm run *"]
+        );
+        store
+            .remove_command_rule(&project.id, "cargo test *")
+            .unwrap();
+        assert_eq!(store.command_rules(&project.id).unwrap(), vec!["npm run *"]);
+        store.remove_project(&project.id).unwrap();
+        assert!(store.command_rules(&project.id).unwrap().is_empty());
     }
 
     #[test]

@@ -61,6 +61,26 @@ final class AppModel {
                 workspace?.diagram = DiagramPresentation(layout: layout, source: source, autoplay: arguments.contains("--play"))
             }
         }
+        // `--review` opens the latest checkpoint of the most recent chat for review.
+        if arguments.contains("--review"), let workspace {
+            await workspace.assistant.load()
+            if let thread = workspace.assistant.selectedThread,
+               let item = thread.items.last(where: { if case .checkpoint = $0.content { true } else { false } }) {
+                workspace.review(threadID: thread.id, itemID: item.id, path: nil)
+            }
+        }
+        // `--run "<command>"` opens the run panel and runs it.
+        if let command = value(after: "--run"), let workspace {
+            workspace.showsRunPanel = true
+            await workspace.run.run(command)
+        }
+        // `--level explain|ask|auto_edit|full_access` sets the new chat's permission level.
+        if let level = value(after: "--level"), let workspace {
+            let levels: [String: PermissionLevel] = [
+                "explain": .explain, "ask": .ask, "auto_edit": .autoEdit, "full_access": .fullAccess,
+            ]
+            if let level = levels[level] { workspace.assistant.newThreadLevel = level }
+        }
         // `--ask "<question>" [--provider claude_code|codex|antigravity] [--model id] [--effort e]`
         // starts a chat. Use cheap models when testing, e.g. `--model haiku`.
         if let question = value(after: "--ask"), let workspace {

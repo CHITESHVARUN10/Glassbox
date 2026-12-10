@@ -65,7 +65,16 @@ struct DiagramOpener: Equatable {
     static func == (lhs: DiagramOpener, rhs: DiagramOpener) -> Bool { true }
 }
 
+/// Puts a shell command into the run panel (from a code block in an answer).
+struct CommandRunner: Equatable {
+    let prepare: (String) -> Void
+
+    static func == (lhs: CommandRunner, rhs: CommandRunner) -> Bool { true }
+}
+
 extension EnvironmentValues {
+    /// Nil outside a workspace.
+    @Entry var runCommand: CommandRunner?
     /// Nil outside a workspace.
     @Entry var openDiagram: DiagramOpener?
     @Entry var editorFocus: EditorFocus?
@@ -109,7 +118,7 @@ struct DiagramCard: View {
     @State private var width: CGFloat = 0
     @State private var animatesEntrance = true
 
-    private let maxHeight: CGFloat = 520
+    private let maxHeight: CGFloat = 340
 
     var body: some View {
         let available = max(width - 24, 120)
@@ -160,6 +169,7 @@ struct DiagramHeader: View {
     let layout: DiagramLayout
     let source: String
     let player: DiagramPlayer
+    var showsCode: Binding<Bool>?
     var onExpand: (() -> Void)?
     var onClose: (() -> Void)?
 
@@ -188,12 +198,21 @@ struct DiagramHeader: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("More")
+            if let showsCode {
+                Toggle(isOn: showsCode.animation(.snappy)) {
+                    Label("Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                        .font(.caption.weight(.medium))
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.borderless)
+                .help(showsCode.wrappedValue ? "Hide the editor and give the diagram the room" : "Show the editor under the diagram")
+            }
             if let onExpand {
                 Button(action: onExpand) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                 }
                 .buttonStyle(.borderless)
-                .help("Open in the canvas next to the code")
+                .help("Open large in the canvas")
             }
             if let onClose {
                 Button(action: onClose) {
@@ -339,16 +358,18 @@ struct DiagramPresentation: Identifiable {
     var autoplay = false
 }
 
-/// The large explain canvas above the editor. Playing a flow highlights each step's code in the
-/// editor; moving the cursor in the editor lights up the node for that code.
+/// The explain canvas: the diagram fills the main area with a walkthrough column beside it
+/// (each step's explanation and its actual code). Playing a flow highlights each step's code in
+/// the editor; moving the cursor in the editor lights up the node for that code.
 struct DiagramPanel: View {
     let presentation: DiagramPresentation
-    let workspace: WorkspaceModel
+    @Bindable var workspace: WorkspaceModel
     private var layout: DiagramLayout { presentation.layout }
 
     @Environment(ThemeStore.self) private var themeStore
     @State private var player = DiagramPlayer()
     @State private var zoom: CGFloat = 1
+    @State private var selectedNode: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -356,6 +377,7 @@ struct DiagramPanel: View {
                 layout: layout,
                 source: presentation.source,
                 player: player,
+                showsCode: $workspace.diagramShowsCode,
                 onClose: { workspace.diagram = nil }
             )
             .padding(.horizontal, 14)
@@ -363,30 +385,23 @@ struct DiagramPanel: View {
             .overlay(alignment: .bottom) { Divider().opacity(0.5) }
 
             GeometryReader { proxy in
-                let fit = min(
-                    1.6,
-                    (proxy.size.width - 40) / layout.width,
-                    (proxy.size.height - 40) / layout.height
-                )
-                let scale = max(0.3, fit * zoom)
-                ScrollView([.horizontal, .vertical]) {
-                    DiagramCanvas(
-                        layout: layout,
-                        player: player,
-                        focusedNodes: layout.nodes(at: focus),
-                        onSelectNode: select
-                    )
-                    .scaleEffect(scale, anchor: .topLeading)
-                    .frame(width: layout.width * scale, height: layout.height * scale, alignment: .topLeading)
-                    .padding(20)
-                    .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+                let wide = proxy.size.width >= 760
+                HStack(spacing: 0) {
+                    canvas
+                    if wide {
+                        Divider().opacity(0.5)
+                        DiagramWalkthrough(
+                            layout: layout,
+                            player: player,
+                            workspace: workspace,
+                            selectedNode: $selectedNode
+                        )
+                        .frame(width: min(380, max(280, proxy.size.width * 0.28)))
+                    }
                 }
-                .scrollIndicators(.automatic)
-            }
-            .overlay(alignment: .bottomTrailing) { zoomControls.padding(10) }
-
-            if !player.steps.isEmpty {
-                stepStrip
+                .overlay(alignment: .bottom) {
+                    if !wide, !player.steps.isEmpty { compactSteps }
+                }
             }
         }
         .background(DiagramSurface.color(for: themeStore.theme).opacity(0.6))
@@ -395,7 +410,7 @@ struct DiagramPanel: View {
             player.onStep = { step in
                 guard let code = step.code else { return }
                 let reference = code.fileReference
-                Task { await workspace.reveal(path: reference.path, lines: reference.lines) }
+                Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
             }
         }
         .onDisappear { player.stop() }
@@ -407,17 +422,43 @@ struct DiagramPanel: View {
         }
     }
 
+    private var canvas: some View {
+        GeometryReader { proxy in
+            let fit = min(
+                2.2,
+                (proxy.size.width - 48) / layout.width,
+                (proxy.size.height - 48) / layout.height
+            )
+            let scale = max(0.3, fit * zoom)
+            ScrollView([.horizontal, .vertical]) {
+                DiagramCanvas(
+                    layout: layout,
+                    player: player,
+                    focusedNodes: layout.nodes(at: focus).union(selectedNode.map { [$0] } ?? []),
+                    onSelectNode: select
+                )
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: layout.width * scale, height: layout.height * scale, alignment: .topLeading)
+                .padding(24)
+                .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+            }
+            .scrollIndicators(.automatic)
+        }
+        .overlay(alignment: .bottomTrailing) { zoomControls.padding(12) }
+    }
+
     private var focus: EditorFocus? {
         guard let document = workspace.activeDocument else { return nil }
         return EditorFocus(path: document.relativePath, line: document.cursor.line)
     }
 
     private func select(_ node: DiagramNode) {
+        selectedNode = node.id
         if let step = player.steps.firstIndex(where: { $0.nodes.contains(node.id) }) {
             player.go(to: step)
         }
         if let reference = node.code?.fileReference {
-            Task { await workspace.reveal(path: reference.path, lines: reference.lines) }
+            Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
         }
     }
 
@@ -436,53 +477,223 @@ struct DiagramPanel: View {
         .glassSurface(in: .capsule)
     }
 
-    /// Every step as a chip; the current one expands with its explanation.
-    private var stepStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollViewReader { reader in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(player.steps.enumerated()), id: \.offset) { index, step in
-                            Button {
-                                player.go(to: index)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Text("\(index + 1)")
-                                        .font(.caption2.monospacedDigit().weight(.bold))
-                                        .foregroundStyle(index == player.index ? Color.white : Color.secondary)
-                                        .frame(width: 16, height: 16)
-                                        .background(index == player.index ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(0.08)), in: .circle)
-                                    Text(step.title)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                }
-                                .padding(.leading, 4)
-                                .padding(.trailing, 9)
-                                .padding(.vertical, 4)
-                                .background(index == player.index ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(Color.primary.opacity(0.04)), in: .capsule)
+    /// Narrow windows: the current step floats over the bottom of the canvas.
+    private var compactSteps: some View {
+        Group {
+            if let step = player.current {
+                StepCaption(step: step, index: player.index ?? 0, count: player.steps.count)
+            } else {
+                Text("Press play to walk through the flow.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 560)
+        .glassSurface(in: .rect(cornerRadius: 14))
+        .padding(12)
+        .padding(.trailing, 120)
+    }
+}
+
+/// The text beside the diagram: what it shows, then every step. The current step expands with
+/// its explanation and the code it's about.
+private struct DiagramWalkthrough: View {
+    let layout: DiagramLayout
+    let player: DiagramPlayer
+    let workspace: WorkspaceModel
+    @Binding var selectedNode: String?
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let caption = layout.caption {
+                        Text(caption)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if player.steps.isEmpty {
+                        nodeList
+                    } else {
+                        HStack {
+                            Text("Walkthrough")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .textCase(.uppercase)
+                            Spacer()
+                            if player.index == nil {
+                                Button("Play", systemImage: "play.fill", action: player.play)
+                                    .buttonStyle(.borderless)
+                                    .font(.caption.weight(.medium))
                             }
-                            .buttonStyle(.plain)
+                        }
+                        ForEach(Array(player.steps.enumerated()), id: \.offset) { index, step in
+                            StepCard(
+                                step: step,
+                                index: index,
+                                isCurrent: index == player.index,
+                                workspace: workspace,
+                                select: { player.go(to: index) }
+                            )
                             .id(index)
                         }
                     }
-                    .padding(.horizontal, 14)
                 }
-                .scrollIndicators(.never)
-                .onChange(of: player.index) { _, index in
-                    if let index { withAnimation { reader.scrollTo(index, anchor: .center) } }
-                }
+                .padding(16)
             }
-            if let step = player.current {
-                StepCaption(step: step, index: player.index ?? 0, count: player.steps.count)
-                    .padding(.horizontal, 14)
-            } else {
-                Text("Press play to walk through the flow. Each step highlights its code in the editor below.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
+            .onChange(of: player.index) { _, index in
+                if let index { withAnimation(.snappy) { reader.scrollTo(index, anchor: .center) } }
             }
         }
-        .padding(.vertical, 10)
-        .overlay(alignment: .top) { Divider().opacity(0.5) }
+    }
+
+    /// Diagrams without a flow: each box, what it is, and a way to its code.
+    private var nodeList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Parts")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            ForEach(layout.nodes, id: \.id) { node in
+                Button {
+                    selectedNode = node.id
+                    if let reference = node.code?.fileReference {
+                        Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(node.label)
+                            .font(.callout.weight(.semibold))
+                        if let detail = node.detail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let code = node.code {
+                            Text(code.fileReference.label)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(
+                        selectedNode == node.id ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(Color.primary.opacity(0.04)),
+                        in: .rect(cornerRadius: 10)
+                    )
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+private struct StepCard: View {
+    let step: DiagramStep
+    let index: Int
+    let isCurrent: Bool
+    let workspace: WorkspaceModel
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(alignment: .top, spacing: 10) {
+                Text("\(index + 1)")
+                    .font(.caption.monospacedDigit().weight(.bold))
+                    .foregroundStyle(isCurrent ? Color.white : Color.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(0.08)), in: .circle)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(step.title)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(isCurrent ? .primary : .secondary)
+                    if let detail = step.detail, isCurrent || detail.count < 90 {
+                        Text(detail)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let code = step.code {
+                        if isCurrent {
+                            CodeSnippet(anchor: code, workspace: workspace)
+                        } else {
+                            Text(code.fileReference.label)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+            .background(isCurrent ? AnyShapeStyle(.tint.opacity(0.12)) : AnyShapeStyle(Color.clear), in: .rect(cornerRadius: 12))
+            .overlay {
+                if isCurrent { RoundedRectangle(cornerRadius: 12).strokeBorder(.tint.opacity(0.35)) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .animation(.snappy, value: isCurrent)
+    }
+}
+
+/// The lines a step points at, read from the project (or the open, possibly edited, tab).
+private struct CodeSnippet: View {
+    let anchor: CodeAnchor
+    let workspace: WorkspaceModel
+    @Environment(ThemeStore.self) private var themeStore
+    @State private var lines: [(number: Int, text: String)] = []
+
+    var body: some View {
+        let reference = anchor.fileReference
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(reference.label)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.tint)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer()
+                Button {
+                    workspace.diagramShowsCode = true
+                    Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
+                } label: {
+                    Label("Open", systemImage: "arrow.up.forward.square")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Show this code in the editor under the diagram")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            if !lines.isEmpty {
+                Divider().opacity(0.4)
+                ScrollView(.horizontal) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(lines, id: \.number) { line in
+                            HStack(spacing: 10) {
+                                Text("\(line.number)")
+                                    .foregroundStyle(.tertiary)
+                                    .frame(minWidth: 24, alignment: .trailing)
+                                Text(line.text.isEmpty ? " " : line.text)
+                            }
+                        }
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .fixedSize()
+                    .padding(8)
+                }
+                .scrollIndicators(.never)
+            }
+        }
+        .background(Color(nsColor: themeStore.theme.editorBackground).opacity(0.9), in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+        .task(id: reference) {
+            lines = await workspace.snippet(path: reference.path, lines: reference.lines) ?? []
+        }
     }
 }

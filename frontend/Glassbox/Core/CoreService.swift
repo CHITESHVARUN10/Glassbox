@@ -119,6 +119,45 @@ nonisolated final class CoreService: Sendable {
         try engine.deleteAgentThread(threadId: threadID)
     }
 
+    // MARK: Editor context, command rules
+
+    /// What the user is looking at (read by the agents' Glassbox MCP tools). Cheap.
+    func setEditorContext(projectID: String, context: EditorContext) {
+        engine.setEditorContext(projectId: projectID, context: context)
+    }
+
+    @concurrent func commandRules(projectID: String) async throws -> [String] {
+        try engine.commandRules(projectId: projectID)
+    }
+
+    @concurrent func addCommandRule(projectID: String, pattern: String) async throws {
+        try engine.addCommandRule(projectId: projectID, pattern: pattern)
+    }
+
+    @concurrent func removeCommandRule(projectID: String, pattern: String) async throws {
+        try engine.removeCommandRule(projectId: projectID, pattern: pattern)
+    }
+
+    // MARK: Checkpoints
+
+    @concurrent func checkpointDiff(threadID: String, itemID: String, path: String?) async throws -> String {
+        try engine.checkpointDiff(threadId: threadID, itemId: itemID, path: path)
+    }
+
+    @concurrent func revertCheckpoint(threadID: String, itemID: String, paths: [String]?) async throws -> [String] {
+        try engine.revertCheckpoint(threadId: threadID, itemId: itemID, paths: paths)
+    }
+
+    // MARK: Run panel
+
+    @concurrent func startRun(projectID: String, command: String) async throws -> String {
+        try engine.startRun(projectId: projectID, command: command)
+    }
+
+    @concurrent func stopRun(runID: String) async {
+        engine.stopRun(runId: runID)
+    }
+
     // MARK: Highlighting
 
     /// Stateless; spans are in UTF-16 offsets, directly usable as `NSRange`s.

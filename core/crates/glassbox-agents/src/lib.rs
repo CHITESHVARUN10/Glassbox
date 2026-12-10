@@ -15,14 +15,17 @@
 
 mod env;
 mod hub;
+mod mcp;
 mod policy;
 mod prompt;
 pub mod providers;
 mod rpc;
+mod runner;
 mod types;
 
 pub use env::ShellEnvironment;
 pub use hub::{AgentHub, EventSink};
+pub use policy::{command_matches, is_read_only_command, suggest_rule};
 pub use types::*;
 
 /// Errors from the agent layer.

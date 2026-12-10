@@ -19,7 +19,10 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
 };
 
-use super::{DeltaKind, Emitter, ProviderEvent, SessionConfig, StderrTail, clip, spawn_child};
+use super::{
+    DeltaKind, Emitter, MCP_SERVER_NAME, ProviderEvent, SessionConfig, StderrTail, clip,
+    spawn_child,
+};
 use crate::{
     AgentError, Result,
     prompt::GLASSBOX_INSTRUCTIONS,
@@ -166,6 +169,17 @@ impl ClaudeSession {
         }
         if let Some(effort) = &config.effort {
             args.extend(["--effort".into(), effort.clone()]);
+        }
+        if let Some(url) = &config.mcp_url {
+            let servers =
+                json!({ "mcpServers": { MCP_SERVER_NAME: { "type": "http", "url": url } } });
+            args.extend([
+                "--mcp-config".into(),
+                servers.to_string(),
+                // Glassbox's tools only read editor state or draw in the app: never prompt.
+                "--allowedTools".into(),
+                format!("mcp__{MCP_SERVER_NAME}"),
+            ]);
         }
 
         let spawned = spawn_child(&config, &args)?;
@@ -503,6 +517,9 @@ impl Reader {
         let input = request["input"].clone();
         let tool_use_id = request["tool_use_id"].as_str().map(str::to_owned);
         let (tool, title, detail) = describe_tool(&name, &input, &self.cwd);
+        let command = (name == "Bash")
+            .then(|| input["command"].as_str().map(str::to_owned))
+            .flatten();
 
         let pre_allowed = self.state.lock().unwrap().allowed_tools.contains(&name);
         let decision = if pre_allowed {
@@ -513,7 +530,9 @@ impl Reader {
             let stdin = Arc::clone(&self.stdin);
             let state = Arc::clone(&self.state);
             tokio::spawn(async move {
-                let decision = emitter.request_permission(tool, title, detail).await;
+                let decision = emitter
+                    .request_permission(tool, title, detail, command)
+                    .await;
                 respond_permission(
                     &stdin,
                     &state,
@@ -668,7 +687,12 @@ fn describe_tool(name: &str, input: &Value, cwd: &str) -> (ToolKind, String, Opt
             let mut parts = name.trim_start_matches("mcp__").splitn(2, "__");
             let server = parts.next().unwrap_or_default();
             let tool = parts.next().unwrap_or_default();
-            (ToolKind::Other, format!("{server}: {tool}"), None)
+            let kind = if server == MCP_SERVER_NAME {
+                ToolKind::Read
+            } else {
+                ToolKind::Other
+            };
+            (kind, format!("{server}: {tool}"), None)
         }
         _ => (ToolKind::Other, name.to_owned(), None),
     }

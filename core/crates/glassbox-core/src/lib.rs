@@ -3,6 +3,7 @@
 //! Pure Rust, with no FFI concerns. The `glassbox-ffi` crate wraps this crate for Swift.
 //!
 //! Modules:
+//! - [`checkpoint`]: shadow-git snapshots around agent turns (diff + revert)
 //! - [`project`]: opening local folders and cloning repositories
 //! - [`fs`]: sandboxed, gitignore-aware file system access within a project root
 //! - [`language`]: language detection
@@ -10,6 +11,7 @@
 //! - [`diagram`]: the diagram scene format and its layout
 //! - [`store`]: SQLite persistence (recent projects, later threads and sessions)
 
+pub mod checkpoint;
 pub mod diagram;
 pub mod engine;
 pub mod error;

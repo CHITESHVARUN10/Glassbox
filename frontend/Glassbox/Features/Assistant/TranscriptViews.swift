@@ -29,6 +29,8 @@ struct TranscriptItemView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.red.opacity(0.1), in: .rect(cornerRadius: 10))
+        case .checkpoint(_, _, let files, let reverted):
+            CheckpointCard(itemID: item.id, files: files, reverted: reverted)
         case .notice(let text):
             Text(text)
                 .font(.caption)
@@ -299,6 +301,8 @@ private struct DiffView: View {
 struct PermissionCard: View {
     let request: PermissionRequest
     let respond: (PermissionDecision) -> Void
+    /// Allow now and add an "always allow" rule for matching commands in this project.
+    var allowRule: ((String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -321,8 +325,23 @@ struct PermissionCard: View {
                 Button("Deny", role: .destructive) { respond(.deny) }
                     .keyboardShortcut(.escape, modifiers: [])
                 Spacer()
-                Button("Always Allow") { respond(.allowForSession) }
-                    .help("Allow this kind of action for the rest of this session")
+                if let rule = request.suggestedRule, let allowRule {
+                    Menu("Always Allow") {
+                        Button {
+                            allowRule(rule)
+                        } label: {
+                            Text("Always allow `\(rule)` in this project")
+                        }
+                        Button("Allow for this session") { respond(.allowForSession) }
+                    } primaryAction: {
+                        allowRule(rule)
+                    }
+                    .fixedSize()
+                    .help("Allow `\(rule)` from now on in this project (edit rules from the permissions menu)")
+                } else {
+                    Button("Always Allow") { respond(.allowForSession) }
+                        .help("Allow this kind of action for the rest of this session")
+                }
                 Button("Allow") { respond(.allowOnce) }
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.return, modifiers: [.command])
@@ -331,5 +350,241 @@ struct PermissionCard: View {
         }
         .padding(12)
         .glassEffect(.regular.tint(.orange.opacity(0.12)), in: .rect(cornerRadius: 14))
+    }
+}
+
+// MARK: - Activity
+
+/// What the transcript shows: messages, edits and notices stand alone; each run of tool calls
+/// and thinking between them folds into one activity row.
+enum TranscriptRow: Identifiable {
+    case item(TranscriptItem)
+    case activity(id: String, items: [TranscriptItem])
+
+    var id: String {
+        switch self {
+        case .item(let item): item.id
+        case .activity(let id, _): "activity-\(id)"
+        }
+    }
+
+    static func rows(for items: [TranscriptItem]) -> [TranscriptRow] {
+        var rows: [TranscriptRow] = []
+        var run: [TranscriptItem] = []
+        func flush() {
+            guard let first = run.first else { return }
+            rows.append(.activity(id: first.id, items: run))
+            run = []
+        }
+        for item in items {
+            if item.isActivity {
+                run.append(item)
+            } else {
+                flush()
+                rows.append(.item(item))
+            }
+        }
+        flush()
+        return rows
+    }
+}
+
+extension TranscriptItem {
+    /// Exploration the user doesn't need to read step by step.
+    var isActivity: Bool {
+        switch content {
+        case .reasoning: true
+        case .toolCall(let tool, _, _, _): ![.edit, .delete, .move].contains(tool)
+        default: false
+        }
+    }
+}
+
+/// A run of reads, searches, commands and thinking as one row: a live progress line while the
+/// agent works, a one-line summary afterwards. Expands to show every step.
+struct ActivityGroupView: View {
+    let items: [TranscriptItem]
+    let isLive: Bool
+    @State private var isExpanded = false
+
+    private struct Tally {
+        var files = Set<String>()
+        var searches = 0
+        var commands = 0
+        var others = 0
+        var thoughts = 0
+        var failed = 0
+
+        var parts: [String] {
+            var parts: [String] = []
+            if !files.isEmpty { parts.append(files.count == 1 ? "1 file" : "\(files.count) files") }
+            if searches > 0 { parts.append(searches == 1 ? "1 search" : "\(searches) searches") }
+            if commands > 0 { parts.append(commands == 1 ? "1 command" : "\(commands) commands") }
+            if others > 0 { parts.append(others == 1 ? "1 tool" : "\(others) tools") }
+            return parts
+        }
+    }
+
+    private var tally: Tally {
+        var tally = Tally()
+        for item in items {
+            if item.status == .failed || item.status == .declined { tally.failed += 1 }
+            switch item.content {
+            case .reasoning:
+                tally.thoughts += 1
+            case .toolCall(let tool, let title, let detail, _):
+                switch tool {
+                case .read: tally.files.insert(detail ?? title)
+                case .search: tally.searches += 1
+                case .execute: tally.commands += 1
+                case .think: tally.thoughts += 1
+                default: tally.others += 1
+                }
+            default:
+                break
+            }
+        }
+        return tally
+    }
+
+    /// "Reading main.py", "Searching", "Thinking"… for the newest step.
+    private var liveHeadline: (symbol: String, text: String) {
+        guard let last = items.last else { return ("ellipsis", "Working") }
+        switch last.content {
+        case .reasoning:
+            return ("brain", "Thinking")
+        case .toolCall(let tool, let title, let detail, _):
+            let target = detail.map { ($0 as NSString).lastPathComponent }
+            switch tool {
+            case .read: return (tool.symbolName, target.map { "Reading \($0)" } ?? "Reading files")
+            case .search: return (tool.symbolName, "Searching the code")
+            case .execute: return (tool.symbolName, "Running \(title)")
+            case .fetch: return (tool.symbolName, "Fetching \(target ?? "a page")")
+            case .think: return ("brain", "Thinking")
+            default: return (tool.symbolName, title)
+            }
+        default:
+            return ("ellipsis", "Working")
+        }
+    }
+
+    var body: some View {
+        let tally = tally
+        let parts = tally.parts
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 9) {
+                    let live = liveHeadline
+                    Image(systemName: isLive ? live.symbol : "checkmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(isLive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .symbolEffect(.pulse, isActive: isLive)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(isLive ? live.text : doneHeadline(parts: parts, tally: tally))
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .contentTransition(.opacity)
+                        if isLive, !parts.isEmpty {
+                            Text(parts.joined(separator: " · "))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        } else if !isLive, tally.failed > 0 {
+                            Text("\(tally.failed) didn't go through")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help(isExpanded ? "Hide steps" : "Show every step (\(items.count))")
+
+            if isLive {
+                ActivityProgressBar()
+            }
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(items, id: \.id) { item in
+                        TranscriptItemView(item: item)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.primary.opacity(0.045), in: .rect(cornerRadius: 10))
+        .animation(.snappy, value: isLive)
+    }
+
+    private func doneHeadline(parts: [String], tally: Tally) -> String {
+        if parts.isEmpty { return tally.thoughts > 0 ? "Thought it through" : "Done" }
+        return "Explored " + parts.joined(separator: ", ")
+    }
+}
+
+/// Indeterminate progress: a soft highlight sliding along a hairline.
+struct ActivityProgressBar: View {
+    var body: some View {
+        TimelineView(.animation) { context in
+            let period = 1.6
+            let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+            GeometryReader { proxy in
+                let width = proxy.size.width
+                let band = max(width * 0.35, 40)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.primary.opacity(0.08))
+                    Capsule()
+                        .fill(.tint)
+                        .frame(width: band)
+                        .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing))
+                        .offset(x: (width + band) * phase - band)
+                }
+                .clipShape(.capsule)
+            }
+        }
+        .frame(height: 3)
+        .accessibilityLabel("Working")
+    }
+}
+
+/// Bottom-of-transcript status while a turn runs and no activity row is showing progress.
+struct WorkingIndicator: View {
+    let text: String
+    @State private var started = Date()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkle")
+                    .foregroundStyle(.tint)
+                    .symbolEffect(.pulse)
+                Text(text)
+                    .font(.callout.weight(.medium))
+                Spacer()
+                TimelineView(.periodic(from: started, by: 1)) { context in
+                    Text(Duration.seconds(context.date.timeIntervalSince(started).rounded()), format: .time(pattern: .minuteSecond))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ActivityProgressBar()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.primary.opacity(0.045), in: .rect(cornerRadius: 10))
     }
 }

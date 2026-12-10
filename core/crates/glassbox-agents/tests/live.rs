@@ -74,7 +74,11 @@ fn setup() -> (tempfile::TempDir, Arc<Mutex<Store>>, String) {
 }
 
 fn hub(store: &Arc<Mutex<Store>>) -> (AgentHub, mpsc::Receiver<AgentEvent>) {
-    let hub = AgentHub::new(Arc::clone(store)).unwrap();
+    let hub = AgentHub::new(
+        Arc::clone(store),
+        std::env::temp_dir().join("glassbox-live"),
+    )
+    .unwrap();
     let (tx, rx) = mpsc::channel();
     hub.set_sink(Arc::new(ChannelSink(Mutex::new(tx))));
     (hub, rx)
@@ -218,7 +222,7 @@ fn codex_round_trip_and_sticky_resume() {
 #[ignore = "needs the codex and claude CLIs"]
 fn lists_models() {
     let (_dir, store, _project_id) = setup();
-    let hub = AgentHub::new(store).unwrap();
+    let hub = AgentHub::new(store, std::env::temp_dir().join("glassbox-live")).unwrap();
     for provider in [Provider::ClaudeCode, Provider::Codex] {
         let models = hub.models(provider, false).expect("models listed");
         println!("{provider:?}: {models:#?}");

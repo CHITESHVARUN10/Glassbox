@@ -75,9 +75,10 @@ impl From<CoreError> for GlassboxError {
                 limit,
             },
             CoreError::BinaryFile => Self::BinaryFile { message },
-            CoreError::Highlight(_) | CoreError::Io(_) | CoreError::Database(_) => {
-                Self::Internal { message }
-            }
+            CoreError::Highlight(_)
+            | CoreError::Checkpoint(_)
+            | CoreError::Io(_)
+            | CoreError::Database(_) => Self::Internal { message },
         }
     }
 }
@@ -302,6 +303,18 @@ impl From<highlight::HighlightSpan> for HighlightSpan {
 // ---- Free functions -------------------------------------------------------------------
 
 /// Version of the Rust core, for About / diagnostics.
+/// A sensible "always allow" rule for a command (`cargo test --lib` → `cargo test *`).
+#[uniffi::export]
+pub fn suggest_command_rule(command: String) -> String {
+    glassbox_agents::suggest_rule(&command)
+}
+
+/// Whether a command matches an "always allow" rule.
+#[uniffi::export]
+pub fn command_matches_rule(pattern: String, command: String) -> bool {
+    glassbox_agents::command_matches(&pattern, &command)
+}
+
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
@@ -348,7 +361,7 @@ pub struct GlassboxEngine {
 
 impl GlassboxEngine {
     fn with(inner: Engine) -> FfiResult<Arc<Self>> {
-        let agents = AgentHub::new(inner.shared_store())?;
+        let agents = AgentHub::new(inner.shared_store(), inner.data_dir())?;
         Ok(Arc::new(Self { inner, agents }))
     }
 }
@@ -533,6 +546,62 @@ impl GlassboxEngine {
 
     pub fn delete_agent_thread(&self, thread_id: String) -> FfiResult<()> {
         Ok(self.agents.delete_thread(&thread_id)?)
+    }
+
+    // ---- Editor context and command rules ----------------------------------------------
+
+    /// What the user is looking at in a project (for the agents' Glassbox MCP tools).
+    pub fn set_editor_context(&self, project_id: String, context: EditorContext) {
+        self.agents.set_editor_context(&project_id, context.into());
+    }
+
+    /// "Always allow" command rules for a project.
+    pub fn command_rules(&self, project_id: String) -> FfiResult<Vec<String>> {
+        Ok(self.agents.command_rules(&project_id)?)
+    }
+
+    pub fn add_command_rule(&self, project_id: String, pattern: String) -> FfiResult<()> {
+        Ok(self.agents.add_command_rule(&project_id, &pattern)?)
+    }
+
+    pub fn remove_command_rule(&self, project_id: String, pattern: String) -> FfiResult<()> {
+        Ok(self.agents.remove_command_rule(&project_id, &pattern)?)
+    }
+
+    // ---- Checkpoints --------------------------------------------------------------------
+
+    /// Unified diff of a checkpoint (one file, or all). Blocking (runs git).
+    pub fn checkpoint_diff(
+        &self,
+        thread_id: String,
+        item_id: String,
+        path: Option<String>,
+    ) -> FfiResult<String> {
+        Ok(self
+            .agents
+            .checkpoint_diff(&thread_id, &item_id, path.as_deref())?)
+    }
+
+    /// Restore files a turn changed (all, or `paths`). Returns the reverted paths. Blocking.
+    pub fn revert_checkpoint(
+        &self,
+        thread_id: String,
+        item_id: String,
+        paths: Option<Vec<String>>,
+    ) -> FfiResult<Vec<String>> {
+        Ok(self.agents.revert_checkpoint(&thread_id, &item_id, paths)?)
+    }
+
+    // ---- Run panel ----------------------------------------------------------------------
+
+    /// Run a shell command in the project folder; returns the run id. Output streams through
+    /// the agent listener as `RunOutput` / `RunFinished`.
+    pub fn start_run(&self, project_id: String, command: String) -> FfiResult<String> {
+        Ok(self.agents.start_run(&project_id, &command)?)
+    }
+
+    pub fn stop_run(&self, run_id: String) {
+        self.agents.stop_run(&run_id);
     }
 
     /// Stop all agent processes (call on app quit).

@@ -69,6 +69,46 @@ impl From<a::FileChange> for FileChange {
     }
 }
 
+/// One file an agent turn changed.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CheckpointFile {
+    pub path: String,
+    pub kind: FileChangeKind,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+}
+
+impl From<a::CheckpointFile> for CheckpointFile {
+    fn from(f: a::CheckpointFile) -> Self {
+        Self {
+            path: f.path,
+            kind: f.kind.into(),
+            additions: f.additions,
+            deletions: f.deletions,
+            binary: f.binary,
+        }
+    }
+}
+
+/// What the user is looking at (sent from Swift for the Glassbox MCP tools).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EditorContext {
+    pub active_path: Option<String>,
+    pub open_paths: Vec<String>,
+    pub selection: Option<SelectionContext>,
+}
+
+impl From<EditorContext> for a::EditorContext {
+    fn from(c: EditorContext) -> Self {
+        Self {
+            active_path: c.active_path,
+            open_paths: c.open_paths,
+            selection: c.selection.map(Into::into),
+        }
+    }
+}
+
 /// Code the user had selected when asking.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SelectionContext {
@@ -127,6 +167,12 @@ pub enum ItemContent {
     Notice {
         text: String,
     },
+    Checkpoint {
+        before: String,
+        after: String,
+        files: Vec<CheckpointFile>,
+        reverted: Vec<String>,
+    },
 }
 
 impl From<a::ItemContent> for ItemContent {
@@ -154,6 +200,17 @@ impl From<a::ItemContent> for ItemContent {
             },
             a::ItemContent::Error { message } => Self::Error { message },
             a::ItemContent::Notice { text } => Self::Notice { text },
+            a::ItemContent::Checkpoint {
+                before,
+                after,
+                files,
+                reverted,
+            } => Self::Checkpoint {
+                before,
+                after,
+                files: files.into_iter().map(Into::into).collect(),
+                reverted,
+            },
         }
     }
 }
@@ -185,6 +242,10 @@ pub struct PermissionRequest {
     pub tool: ToolKind,
     pub title: String,
     pub detail: Option<String>,
+    /// The shell command, for command requests.
+    pub command: Option<String>,
+    /// A rule that would always allow this command in the project.
+    pub suggested_rule: Option<String>,
 }
 
 impl From<a::PermissionRequest> for PermissionRequest {
@@ -195,6 +256,8 @@ impl From<a::PermissionRequest> for PermissionRequest {
             tool: r.tool.into(),
             title: r.title,
             detail: r.detail,
+            command: r.command,
+            suggested_rule: r.suggested_rule,
         }
     }
 }
@@ -334,6 +397,27 @@ pub enum AgentEvent {
         model: Option<String>,
         effort: Option<String>,
     },
+    HighlightCode {
+        thread_id: String,
+        path: String,
+        start_line: u32,
+        end_line: u32,
+        note: Option<String>,
+    },
+    ShowDiagram {
+        thread_id: String,
+        source: String,
+        autoplay: bool,
+    },
+    RunOutput {
+        run_id: String,
+        text: String,
+    },
+    RunFinished {
+        run_id: String,
+        exit_code: Option<i32>,
+        duration_ms: u64,
+    },
 }
 
 /// A model a provider offers.
@@ -426,6 +510,38 @@ impl From<a::AgentEvent> for AgentEvent {
                 thread_id,
                 model,
                 effort,
+            },
+            E::HighlightCode {
+                thread_id,
+                path,
+                start_line,
+                end_line,
+                note,
+            } => Self::HighlightCode {
+                thread_id,
+                path,
+                start_line,
+                end_line,
+                note,
+            },
+            E::ShowDiagram {
+                thread_id,
+                source,
+                autoplay,
+            } => Self::ShowDiagram {
+                thread_id,
+                source,
+                autoplay,
+            },
+            E::RunOutput { run_id, text } => Self::RunOutput { run_id, text },
+            E::RunFinished {
+                run_id,
+                exit_code,
+                duration_ms,
+            } => Self::RunFinished {
+                run_id,
+                exit_code,
+                duration_ms,
             },
         }
     }

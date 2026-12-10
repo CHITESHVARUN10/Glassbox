@@ -213,6 +213,47 @@ final class AssistantModel {
         Task { await core.respondToPermission(requestID: request.id, decision: decision) }
     }
 
+    /// Allow this command and, from now on, every command matching `rule` in this project.
+    func allowAlways(_ request: PermissionRequest, rule: String) {
+        selectedThread?.removePermission(id: request.id)
+        Task {
+            do {
+                try await core.addCommandRule(projectID: projectID, pattern: rule)
+                await loadCommandRules()
+            } catch {
+                errorMessage = error.userMessage
+            }
+            await core.respondToPermission(requestID: request.id, decision: .allowOnce)
+        }
+    }
+
+    // MARK: Command rules
+
+    /// "Always allow" command patterns for this project.
+    private(set) var commandRules: [String] = []
+
+    func loadCommandRules() async {
+        do { commandRules = try await core.commandRules(projectID: projectID) } catch { errorMessage = error.userMessage }
+    }
+
+    func addCommandRule(_ pattern: String) async {
+        do {
+            try await core.addCommandRule(projectID: projectID, pattern: pattern)
+            await loadCommandRules()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
+    func removeCommandRule(_ pattern: String) async {
+        do {
+            try await core.removeCommandRule(projectID: projectID, pattern: pattern)
+            await loadCommandRules()
+        } catch {
+            errorMessage = error.userMessage
+        }
+    }
+
     func setPermissionLevel(_ level: PermissionLevel) {
         newThreadLevel = level
         guard let thread = selectedThread else { return }

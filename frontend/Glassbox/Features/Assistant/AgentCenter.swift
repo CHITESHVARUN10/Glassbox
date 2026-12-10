@@ -103,6 +103,18 @@ final class ThreadState: Identifiable {
     }
 }
 
+/// Something an agent asked the app to show in a project's workspace (Glassbox MCP tools).
+enum WorkspaceSignal {
+    case highlight(path: String, lines: ClosedRange<Int>, note: String?)
+    case showDiagram(source: String, autoplay: Bool)
+}
+
+/// Progress of a command started in the run panel.
+enum RunSignal {
+    case output(String)
+    case finished(exitCode: Int32?, durationMs: UInt64)
+}
+
 /// App-wide agent state: provider detection, usage limits, and every thread's live state.
 @Observable
 final class AgentCenter {
@@ -115,6 +127,10 @@ final class AgentCenter {
     private(set) var models: [AgentProvider: [ModelInfo]] = [:]
     @ObservationIgnored private var loadingModels: Set<AgentProvider> = []
     @ObservationIgnored private var threads: [String: ThreadState] = [:]
+    @ObservationIgnored private var workspaceSinks: [String: (WorkspaceSignal) -> Void] = [:]
+    @ObservationIgnored private var runSinks: [String: (RunSignal) -> Void] = [:]
+    /// Run events that arrived before their run panel attached (start returns after spawning).
+    @ObservationIgnored private var pendingRunSignals: [String: [RunSignal]] = [:]
 
     init(core: CoreService) {
         self.core = core
@@ -185,6 +201,39 @@ final class AgentCenter {
         threads[threadID] = nil
     }
 
+    // MARK: Routing
+
+    /// Receive what agents ask a project's workspace to show (one handler per project).
+    func setWorkspaceHandler(projectID: String, _ handler: ((WorkspaceSignal) -> Void)?) {
+        workspaceSinks[projectID] = handler
+    }
+
+    func attachRun(id: String, _ handler: @escaping (RunSignal) -> Void) {
+        runSinks[id] = handler
+        for signal in pendingRunSignals.removeValue(forKey: id) ?? [] {
+            handler(signal)
+        }
+    }
+
+    func detachRun(id: String) {
+        runSinks[id] = nil
+        pendingRunSignals[id] = nil
+    }
+
+    private func route(_ signal: RunSignal, run id: String) {
+        if let sink = runSinks[id] {
+            sink(signal)
+        } else {
+            if pendingRunSignals.count > 20 { pendingRunSignals.removeAll() }
+            pendingRunSignals[id, default: []].append(signal)
+        }
+    }
+
+    private func route(_ signal: WorkspaceSignal, thread id: String) {
+        guard let projectID = threads[id]?.thread.projectId else { return }
+        workspaceSinks[projectID]?(signal)
+    }
+
     // MARK: Events
 
     private func handle(_ event: AgentEvent) {
@@ -209,6 +258,15 @@ final class AgentCenter {
             rateLimits[provider] = windows
         case .modelInUse(let threadID, let model, let effort):
             threads[threadID]?.setModelInUse(model: model, effort: effort)
+        case .highlightCode(let threadID, let path, let start, let end, let note):
+            let lines = Int(start)...Int(max(start, end))
+            route(.highlight(path: path, lines: lines, note: note), thread: threadID)
+        case .showDiagram(let threadID, let source, let autoplay):
+            route(.showDiagram(source: source, autoplay: autoplay), thread: threadID)
+        case .runOutput(let runID, let text):
+            route(.output(text), run: runID)
+        case .runFinished(let runID, let exitCode, let duration):
+            route(.finished(exitCode: exitCode, durationMs: duration), run: runID)
         }
     }
 }

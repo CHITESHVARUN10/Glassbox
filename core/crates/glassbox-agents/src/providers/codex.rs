@@ -4,12 +4,18 @@
 //! `initialize` → `initialized` → `thread/start` | `thread/resume` → `turn/start`…, with
 //! `item/*` and `turn/*` notifications and `item/*/requestApproval` server requests.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use serde_json::{Value, json};
 use tokio::{process::Child, sync::mpsc};
 
-use super::{DeltaKind, Emitter, ProviderEvent, SessionConfig, StderrTail, clip, spawn_child};
+use super::{
+    DeltaKind, Emitter, MCP_SERVER_NAME, ProviderEvent, SessionConfig, StderrTail, clip,
+    spawn_child,
+};
 use crate::{
     AgentError, Result,
     prompt::GLASSBOX_INSTRUCTIONS,
@@ -92,6 +98,9 @@ fn apply_user_config(models: &mut [ModelInfo], model: Option<&str>, effort: Opti
     }
     for info in models.iter_mut() {
         info.is_default = info.id == model;
+        if info.is_default {
+            info.is_secondary = false;
+        }
         if info.is_default
             && let Some(effort) = effort
             && info.efforts.iter().any(|e| e == effort)
@@ -101,12 +110,64 @@ fn apply_user_config(models: &mut [ModelInfo], model: Option<&str>, effort: Opti
     }
 }
 
+/// `gpt-6.1-sol` → (`sol`, [6, 1]).
+fn model_family(id: &str) -> Option<(&str, Vec<u32>)> {
+    let rest = id.strip_prefix("gpt-")?;
+    let (version, family) = rest.split_once('-')?;
+    let version = version
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<Vec<u32>>>()?;
+    Some((family, version))
+}
+
+/// Older generations go under "More": models Codex calls legacy/previous, offers an upgrade
+/// from, or that have a newer version of the same family (`gpt-6.1-sol` next to `gpt-6.2-sol`).
+fn mark_older(models: &mut [ModelInfo], raw: &[&Value]) {
+    let newest: HashMap<&str, Vec<u32>> = models.iter().filter_map(|m| model_family(&m.id)).fold(
+        HashMap::new(),
+        |mut acc, (family, version)| {
+            let entry = acc.entry(family).or_insert_with(|| version.clone());
+            if version > *entry {
+                *entry = version;
+            }
+            acc
+        },
+    );
+    let older: Vec<bool> = models
+        .iter()
+        .zip(raw)
+        .map(|(model, raw)| {
+            let described = model.description.as_deref().is_some_and(|d| {
+                let d = d.to_lowercase();
+                d.contains("legacy") || d.contains("previous generation")
+            });
+            let upgradable = raw["upgrade"].as_str().is_some_and(|u| !u.is_empty());
+            let superseded = model_family(&model.id)
+                .is_some_and(|(family, version)| newest.get(family).is_some_and(|n| *n > version));
+            described || upgradable || superseded
+        })
+        .collect();
+    for (model, older) in models.iter_mut().zip(older) {
+        model.is_secondary = older && !model.is_default;
+    }
+}
+
 fn parse_models(response: &Value) -> Vec<ModelInfo> {
-    response["data"]
+    let raw: Vec<&Value> = response["data"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|m| !m["hidden"].as_bool().unwrap_or(false))
+        .filter(|m| m["model"].as_str().or(m["id"].as_str()).is_some())
+        .collect();
+    let mut models = parse_visible(&raw);
+    mark_older(&mut models, &raw);
+    models
+}
+
+fn parse_visible(raw: &[&Value]) -> Vec<ModelInfo> {
+    raw.iter()
         .filter_map(|m| {
             let id = m["model"].as_str().or(m["id"].as_str())?.to_owned();
             Some(ModelInfo {
@@ -145,6 +206,12 @@ impl CodexSession {
         });
         if let Some(model) = &config.model {
             params["model"] = json!(model);
+        }
+        if let Some(url) = &config.mcp_url {
+            // Dotted key: adds this one server without replacing the user's own.
+            params["config"] = json!({
+                format!("mcp_servers.{MCP_SERVER_NAME}"): { "url": url, "startup_timeout_sec": 10 },
+            });
         }
 
         let response = match &config.resume_cursor {
@@ -506,11 +573,12 @@ async fn handle_request(
     params: &Value,
     emitter: &Emitter,
 ) {
+    let command = params["command"].as_str().map(str::to_owned);
     let (tool, title, detail) = match method {
         "item/commandExecution/requestApproval" => (
             ToolKind::Execute,
-            params["command"]
-                .as_str()
+            command
+                .as_deref()
                 .map_or_else(|| "Run a command".to_owned(), |c| format!("Run `{c}`")),
             params["reason"].as_str().map(str::to_owned),
         ),
@@ -519,6 +587,18 @@ async fn handle_request(
             "Apply file changes".to_owned(),
             params["reason"].as_str().map(str::to_owned),
         ),
+        // Codex asks before calling MCP tools. Glassbox's own tools only read editor state or
+        // draw in the app, so they are always allowed; other servers' questions are declined.
+        "mcpServer/elicitation/request" => {
+            let ours = params["serverName"].as_str() == Some(MCP_SERVER_NAME);
+            let response = if ours {
+                json!({ "action": "accept", "content": {}, "_meta": null })
+            } else {
+                json!({ "action": "decline", "content": null, "_meta": null })
+            };
+            let _ = rpc.respond(id, response).await;
+            return;
+        }
         _ => {
             let _ = rpc
                 .respond_error(id, -32601, &format!("Glassbox does not support {method}"))
@@ -526,7 +606,11 @@ async fn handle_request(
             return;
         }
     };
-    let decision = match emitter.request_permission(tool, title, detail).await {
+    let command = (tool == ToolKind::Execute).then_some(command).flatten();
+    let decision = match emitter
+        .request_permission(tool, title, detail, command)
+        .await
+    {
         PermissionDecision::AllowOnce => "accept",
         PermissionDecision::AllowForSession => "acceptForSession",
         PermissionDecision::Deny => "decline",
@@ -580,6 +664,33 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn older_generations_are_secondary() {
+        let response = json!({ "data": [
+            { "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true },
+            { "model": "gpt-6.2-astra", "displayName": "GPT-6.2-Astra" },
+            { "model": "gpt-6.1-terra", "displayName": "GPT-6.1 Terra" },
+            { "model": "gpt-6.1-sol", "displayName": "GPT-6.1-Sol" },
+            { "model": "gpt-6-luna", "displayName": "GPT-6-Luna" },
+            { "model": "gpt-5.6-luna", "displayName": "GPT-5.6-Luna" },
+            { "model": "odd", "displayName": "Odd", "description": "Legacy model." },
+        ]});
+        let older: Vec<(String, bool)> = parse_models(&response)
+            .into_iter()
+            .map(|m| (m.id, m.is_secondary))
+            .collect();
+        let expect = [
+            ("gpt-6.2-sol", false),
+            ("gpt-6.2-astra", false),
+            ("gpt-6.1-terra", false),
+            ("gpt-6.1-sol", true),
+            ("gpt-6-luna", false),
+            ("gpt-5.6-luna", true),
+            ("odd", true),
+        ];
+        assert_eq!(older, expect.map(|(id, o)| (id.to_owned(), o)).to_vec());
     }
 
     #[test]

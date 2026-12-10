@@ -15,11 +15,13 @@ struct CursorInfo: Equatable {
     var selection = NSRange(location: 0, length: 0)
 }
 
-/// Ask the editor to scroll to and select some lines (e.g. from a `path:line` link).
+/// Ask the editor to scroll to some lines: select them (a `path:line` link the user clicked) or
+/// only tint them (an agent pointing at code, a diagram step playing), leaving the selection alone.
 struct RevealRequest: Equatable {
     let id = UUID()
     /// 1-based, inclusive.
     let lines: ClosedRange<Int>
+    var selects = true
 }
 
 /// An open file in the editor.

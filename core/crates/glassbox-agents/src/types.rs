@@ -107,6 +107,17 @@ pub struct FileChange {
     pub diff: String,
 }
 
+/// One file an agent turn changed, from the turn's checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointFile {
+    pub path: String,
+    pub kind: FileChangeKind,
+    pub additions: u32,
+    pub deletions: u32,
+    #[serde(default)]
+    pub binary: bool,
+}
+
 /// Code the user had selected when asking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectionContext {
@@ -148,6 +159,15 @@ pub enum ItemContent {
     Notice {
         text: String,
     },
+    /// Files a turn changed, with the snapshots on either side (for diff and revert).
+    Checkpoint {
+        before: String,
+        after: String,
+        files: Vec<CheckpointFile>,
+        /// Paths already reverted.
+        #[serde(default)]
+        reverted: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +197,20 @@ pub struct PermissionRequest {
     pub tool: ToolKind,
     pub title: String,
     pub detail: Option<String>,
+    /// The shell command, for command requests.
+    pub command: Option<String>,
+    /// A rule that would always allow this command in the project (e.g. `cargo test *`).
+    pub suggested_rule: Option<String>,
+}
+
+/// What the user is looking at, kept up to date by the app for the Glassbox MCP tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditorContext {
+    /// Project-relative path of the focused file.
+    pub active_path: Option<String>,
+    /// Project-relative paths of open tabs.
+    pub open_paths: Vec<String>,
+    pub selection: Option<SelectionContext>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +342,31 @@ pub enum AgentEvent {
         thread_id: String,
         model: Option<String>,
         effort: Option<String>,
+    },
+    /// An agent pointed at code (Glassbox MCP `highlight_code`).
+    HighlightCode {
+        thread_id: String,
+        path: String,
+        start_line: u32,
+        end_line: u32,
+        note: Option<String>,
+    },
+    /// An agent asked to open a diagram on the canvas (Glassbox MCP `show_diagram`).
+    ShowDiagram {
+        thread_id: String,
+        source: String,
+        autoplay: bool,
+    },
+    /// Output from a command started in the run panel.
+    RunOutput {
+        run_id: String,
+        text: String,
+    },
+    RunFinished {
+        run_id: String,
+        /// `None` when the process was killed by a signal (e.g. Stop).
+        exit_code: Option<i32>,
+        duration_ms: u64,
     },
 }
 

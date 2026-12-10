@@ -157,6 +157,10 @@ struct CodeEditorView: NSViewRepresentable {
             let length = (document.text as NSString).length
             textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
             if let origin { textView.scroll(origin) }
+            // Replacing the text drops rendering attributes; keep an agent's highlight.
+            if let tinted = textView.tintedRange, NSMaxRange(tinted) > length {
+                textView.tintedRange = nil
+            }
             ruler?.needsDisplay = true
             updateCursor()
             scheduleHighlight(debounce: false)
@@ -176,11 +180,23 @@ struct CodeEditorView: NSViewRepresentable {
                 end -= 1
             }
             let range = NSRange(location: start, length: max(0, end - start))
-            textView.window?.makeFirstResponder(textView)
-            textView.setSelectedRange(range)
+            if request.selects {
+                tint(nil)
+                textView.window?.makeFirstResponder(textView)
+                textView.setSelectedRange(range)
+            } else {
+                tint(range)
+            }
             textView.scrollRangeToVisible(range)
             textView.showFindIndicator(for: range)
             document.revealRequest = nil
+        }
+
+        /// Tint whole lines without selecting them (cleared by the next reveal).
+        private func tint(_ range: NSRange?) {
+            guard let textView else { return }
+            if let theme { textView.tintColor = theme.selection.withAlphaComponent(0.3) }
+            textView.tintedRange = range
         }
 
         func saveViewState(scrollView: NSScrollView) {

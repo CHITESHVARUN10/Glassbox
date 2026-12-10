@@ -52,8 +52,13 @@ private struct FileNodeRow: View {
                     Image(systemName: node.isExpanded ? "folder.fill" : "folder")
                         .foregroundStyle(.tint)
                 }
+                // The whole row opens and closes the folder, not just the chevron.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+                .onTapGesture {
+                    withAnimation(.snappy(duration: 0.2)) { tree.setExpanded(node, !node.isExpanded) }
+                }
             }
-            .tag(node.id)
         } else {
             Label {
                 Text(node.name)

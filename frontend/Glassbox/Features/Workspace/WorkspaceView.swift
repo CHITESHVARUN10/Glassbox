@@ -14,11 +14,17 @@ struct WorkspaceView: View {
             FileTreeView(tree: model.fileTree, selection: $treeSelection)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
         } detail: {
-            EditorArea(model: model)
-        }
-        .inspector(isPresented: $model.showsAssistant) {
-            AssistantPanel(workspace: model)
-                .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
+            // A plain column rather than `.inspector`: the system inspector could slide back in
+            // on its own (scroll/swipe gestures) after being closed.
+            HStack(spacing: 0) {
+                EditorArea(model: model)
+                    .frame(maxWidth: .infinity)
+                if model.showsAssistant {
+                    AssistantColumn(workspace: model)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: model.showsAssistant)
         }
         .navigationTitle(model.project.name)
         .navigationSubtitle((model.project.rootPath as NSString).abbreviatingWithTildeInPath)
@@ -38,6 +44,15 @@ struct WorkspaceView: View {
                     Label("Refresh Files", systemImage: "arrow.clockwise")
                 }
                 .help("Refresh file tree")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    withAnimation(.snappy) { model.showsRunPanel.toggle() }
+                } label: {
+                    Label("Run", systemImage: "terminal")
+                }
+                .keyboardShortcut("`", modifiers: .control)
+                .help("Run a command in the project (⌃`)")
             }
             ToolbarItem(placement: .primaryAction) {
                 ThemeToolbarButton()
@@ -60,6 +75,13 @@ struct WorkspaceView: View {
         .environment(\.openDiagram, DiagramOpener { layout, source in
             withAnimation(.snappy) { model.diagram = DiagramPresentation(layout: layout, source: source) }
         })
+        .environment(\.runCommand, CommandRunner { command in
+            model.run.command = command
+            withAnimation(.snappy) { model.showsRunPanel = true }
+        })
+        .onChange(of: editorContextKey, initial: true) {
+            model.publishEditorContext()
+        }
         .environment(\.editorFocus, model.activeDocument.map {
             EditorFocus(path: $0.relativePath, line: $0.cursor.line)
         })
@@ -100,6 +122,16 @@ struct WorkspaceView: View {
         }
     }
 
+    /// Changes whenever what the user is looking at changes.
+    private var editorContextKey: String {
+        let selection = model.activeDocument?.cursor.selection
+        return [
+            model.activeDocumentID ?? "",
+            model.documents.map(\.id).joined(separator: "|"),
+            "\(selection?.location ?? -1):\(selection?.length ?? 0)",
+        ].joined(separator: "#")
+    }
+
     private func isDirectory(_ path: String) -> Bool {
         var stack = model.fileTree.roots
         while let node = stack.popLast() {
@@ -110,19 +142,78 @@ struct WorkspaceView: View {
     }
 }
 
+/// The assistant beside the editor, resizable from its leading edge.
+private struct AssistantColumn: View {
+    let workspace: WorkspaceModel
+    @AppStorage("assistant.width") private var width: Double = 380
+    @State private var dragStart: Double?
+
+    var body: some View {
+        AssistantPanel(workspace: workspace)
+            .frame(width: width)
+            .background(.windowBackground)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(.separator)
+                    .frame(width: 1)
+                    .overlay {
+                        Color.clear
+                            .frame(width: 8)
+                            .contentShape(.rect)
+                            .onHover { inside in
+                                if inside { NSCursor.columnResize.push() } else { NSCursor.pop() }
+                            }
+                            .gesture(
+                                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                    .onChanged { value in
+                                        let start = dragStart ?? width
+                                        dragStart = start
+                                        width = min(680, max(300, start - value.translation.width))
+                                    }
+                                    .onEnded { _ in dragStart = nil }
+                            )
+                    }
+            }
+    }
+}
+
 /// Tabs + editor + status bar.
 private struct EditorArea: View {
     @Environment(ThemeStore.self) private var themeStore
     let model: WorkspaceModel
 
     var body: some View {
-        if let diagram = model.diagram {
-            VSplitView {
+        if let diagram = model.diagram, !model.diagramShowsCode {
+            // The diagram is the main thing: it takes the whole area.
+            if model.showsRunPanel {
+                VSplitView {
+                    DiagramPanel(presentation: diagram, workspace: model)
+                        .id(diagram.id)
+                        .frame(minHeight: 260)
+                    RunPanel(run: model.run, workspace: model)
+                        .frame(minHeight: 120, idealHeight: 220)
+                }
+            } else {
                 DiagramPanel(presentation: diagram, workspace: model)
                     .id(diagram.id)
-                    .frame(minHeight: 220, idealHeight: 420)
+            }
+        } else if model.diagram != nil || model.changes != nil || model.showsRunPanel {
+            VSplitView {
+                if let diagram = model.diagram {
+                    DiagramPanel(presentation: diagram, workspace: model)
+                        .id(diagram.id)
+                        .frame(minHeight: 300, idealHeight: 560)
+                } else if let changes = model.changes {
+                    ChangesPanel(review: changes, workspace: model)
+                        .id(changes.itemID)
+                        .frame(minHeight: 200, idealHeight: 380)
+                }
                 editor
                     .frame(minHeight: 140)
+                if model.showsRunPanel {
+                    RunPanel(run: model.run, workspace: model)
+                        .frame(minHeight: 120, idealHeight: 240)
+                }
             }
         } else {
             editor
@@ -175,6 +266,52 @@ private struct EditorArea: View {
             if let document = model.activeDocument, document.unavailableReason == nil {
                 StatusBar(document: document)
             }
+        }
+        .overlay(alignment: .top) {
+            if let note = model.codeNote {
+                CodeNoteBanner(note: note) {
+                    withAnimation(.snappy) { model.codeNote = nil }
+                }
+                .padding(.top, model.documents.isEmpty ? 10 : 44)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .id(note.id)
+            }
+        }
+        .animation(.snappy, value: model.codeNote)
+    }
+}
+
+/// "The agent is pointing here": shown over the editor after `highlight_code`.
+private struct CodeNoteBanner: View {
+    let note: CodeNote
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\((note.path as NSString).lastPathComponent):\(note.lines.lowerBound)\(note.lines.count > 1 ? "–\(note.lines.upperBound)" : "")")
+                    .font(.caption.monospaced().weight(.medium))
+                if let text = note.text {
+                    Text(text)
+                        .font(.callout)
+                        .lineLimit(3)
+                }
+            }
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.caption2.weight(.bold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .glassSurface(in: .capsule)
+        .frame(maxWidth: 460)
+        .task(id: note.id) {
+            try? await Task.sleep(for: .seconds(note.text == nil ? 3 : 7))
+            dismiss()
         }
     }
 }

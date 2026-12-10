@@ -24,6 +24,9 @@ pub enum CoreError {
     #[error("git is not installed or not on PATH")]
     GitUnavailable,
 
+    #[error("checkpoint failed: {0}")]
+    Checkpoint(String),
+
     #[error("git clone failed: {0}")]
     CloneFailed(String),
 

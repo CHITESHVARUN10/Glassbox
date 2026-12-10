@@ -63,4 +63,36 @@ import Testing
         state.append(delta: "!", to: "a")
         #expect(state.items[1].content == .agentMessage(text: "Hello!"))
     }
+
+    @Test func toolActivityFoldsIntoOneRow() {
+        func tool(_ id: String, _ kind: ToolKind) -> TranscriptItem {
+            TranscriptItem(id: id, content: .toolCall(tool: kind, title: id, detail: nil, output: nil), status: .completed, createdAt: 0)
+        }
+        let items = [
+            TranscriptItem(id: "u", content: .userMessage(text: "Hi", selection: nil), status: .completed, createdAt: 0),
+            TranscriptItem(id: "r", content: .reasoning(text: "hmm"), status: .completed, createdAt: 0),
+            tool("read", .read),
+            tool("find", .execute),
+            tool("edit", .edit),
+            tool("grep", .search),
+            TranscriptItem(id: "a", content: .agentMessage(text: "Done"), status: .completed, createdAt: 0),
+        ]
+        let rows = TranscriptRow.rows(for: items)
+        #expect(rows.map(\.id) == ["u", "activity-r", "edit", "activity-grep", "a"])
+        if case .activity(_, let grouped) = rows[1] {
+            #expect(grouped.map(\.id) == ["r", "read", "find"])
+        } else {
+            Issue.record("expected an activity row")
+        }
+    }
+
+    @Test func terminalOutputLosesEscapeCodes() {
+        #expect(TerminalText.clean("\u{1B}[32mok\u{1B}[0m done") == "ok done")
+        #expect(TerminalText.clean("\u{1B}]0;title\u{07}plain") == "plain")
+    }
+
+    @Test func revealsSelectByDefault() {
+        #expect(RevealRequest(lines: 1...2).selects)
+        #expect(!RevealRequest(lines: 1...2, selects: false).selects)
+    }
 }

@@ -24,13 +24,27 @@ struct AssistantPanel: View {
             Divider().opacity(0.4)
             if let thread = model.selectedThread, !thread.items.isEmpty || thread.isBusy {
                 TranscriptView(thread: thread)
+                    .environment(\.checkpointActions, CheckpointActions(
+                        review: { itemID, path in
+                            withAnimation(.snappy) {
+                                workspace.review(threadID: thread.id, itemID: itemID, path: path)
+                            }
+                        },
+                        revert: { itemID, paths in
+                            Task { await workspace.revert(threadID: thread.id, itemID: itemID, paths: paths) }
+                        }
+                    ))
             } else {
                 AssistantEmptyState(model: model, workspace: workspace)
             }
             if let thread = model.selectedThread, !thread.permissions.isEmpty {
                 VStack(spacing: 8) {
                     ForEach(thread.permissions, id: \.id) { request in
-                        PermissionCard(request: request) { model.respond(to: request, with: $0) }
+                        PermissionCard(
+                            request: request,
+                            respond: { model.respond(to: request, with: $0) },
+                            allowRule: { model.allowAlways(request, rule: $0) }
+                        )
                     }
                 }
                 .padding(.horizontal, 12)
@@ -48,6 +62,7 @@ struct AssistantPanel: View {
         .task { await model.load() }
         .onChange(of: model.completedTurns) {
             Task { await workspace.syncWithDisk() }
+            openLatestDiagram()
         }
         .alert("Rename Chat", isPresented: $isRenaming) {
             TextField("Title", text: $renameText)
@@ -74,6 +89,29 @@ struct AssistantPanel: View {
     }
 }
 
+extension AssistantPanel {
+    /// An answer that drew a diagram opens it large in the canvas, so it isn't stuck at
+    /// sidebar size.
+    fileprivate func openLatestDiagram() {
+        guard let thread = model.selectedThread,
+              let answer = thread.items.last(where: {
+                  if case .agentMessage = $0.content { true } else { false }
+              }),
+              case .agentMessage(let text) = answer.content,
+              let source = DiagramFence.firstDiagram(in: text),
+              workspace.diagram?.source != source,
+              case .ready(let layout) = DiagramCache.outcome(for: source)
+        else { return }
+        withAnimation(.snappy) {
+            workspace.diagram = DiagramPresentation(
+                layout: layout,
+                source: source,
+                autoplay: layout.hasAuthoredSteps && layout.steps.count > 1
+            )
+        }
+    }
+}
+
 // MARK: - Header
 
 private struct AssistantHeader: View {
@@ -85,7 +123,7 @@ private struct AssistantHeader: View {
         HStack(spacing: 8) {
             threadMenu
             Spacer(minLength: 4)
-            RateLimitChips(windows: model.center.rateLimits[model.activeProvider] ?? [])
+            UsageButton(center: model.center, provider: model.activeProvider)
             Button {
                 model.startDraftThread(provider: model.activeProvider)
             } label: {
@@ -153,59 +191,6 @@ private struct AssistantHeader: View {
     }
 }
 
-/// 5-hour / weekly usage for the active provider.
-private struct RateLimitChips: View {
-    let windows: [RateLimitWindow]
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(windows, id: \.label) { window in
-                let used = min(max(window.usedPercent, 0), 100)
-                HStack(spacing: 4) {
-                    Text(shortLabel(window.label))
-                        .foregroundStyle(.secondary)
-                    Text("\(Int(used.rounded()))%")
-                        .monospacedDigit()
-                        .foregroundStyle(color(for: used))
-                }
-                .font(.caption2.weight(.medium))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(alignment: .leading) {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(color(for: used).opacity(0.18))
-                            .frame(width: proxy.size.width * used / 100)
-                    }
-                }
-                .background(.primary.opacity(0.06), in: .capsule)
-                .clipShape(.capsule)
-                .help(help(for: window))
-            }
-        }
-    }
-
-    private func shortLabel(_ label: String) -> String {
-        switch label {
-        case "5-hour": "5h"
-        case "Weekly": "Week"
-        default: label
-        }
-    }
-
-    private func color(for used: Double) -> Color {
-        used >= 90 ? .red : used >= 70 ? .orange : .green
-    }
-
-    private func help(for window: RateLimitWindow) -> String {
-        var text = "\(window.label) limit: \(Int(window.usedPercent.rounded()))% used"
-        if let reset = window.resetDate {
-            text += ", resets \(reset.formatted(.relative(presentation: .named)))"
-        }
-        return text
-    }
-}
-
 // MARK: - Transcript
 
 private struct TranscriptView: View {
@@ -213,18 +198,20 @@ private struct TranscriptView: View {
 
     var body: some View {
         ScrollView {
+            let rows = TranscriptRow.rows(for: thread.items)
             LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(thread.items, id: \.id) { item in
-                    TranscriptItemView(item: item)
-                }
-                if thread.isBusy {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(thread.activity == .starting ? "Starting \(thread.thread.provider.displayName)…" : "Working…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                ForEach(rows) { row in
+                    switch row {
+                    case .item(let item):
+                        TranscriptItemView(item: item)
+                    case .activity(_, let items):
+                        ActivityGroupView(items: items, isLive: thread.isBusy && row.id == rows.last?.id)
                     }
-                    .padding(.vertical, 4)
+                }
+                if thread.isBusy, !lastRowShowsProgress(rows) {
+                    WorkingIndicator(text: thread.activity == .starting
+                        ? "Starting \(thread.thread.provider.displayName)…"
+                        : "Working")
                 }
             }
             .padding(14)
@@ -232,6 +219,16 @@ private struct TranscriptView: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .id(thread.id)
+    }
+
+    /// An activity row at the bottom already shows progress; so does an answer being written.
+    private func lastRowShowsProgress(_ rows: [TranscriptRow]) -> Bool {
+        switch rows.last {
+        case .activity: true
+        case .item(let item):
+            if case .agentMessage = item.content, item.status == .inProgress { true } else { false }
+        case nil: false
+        }
     }
 }
 
@@ -304,6 +301,7 @@ private struct Composer: View {
     @Bindable var model: AssistantModel
     let workspace: WorkspaceModel
     @FocusState private var isFocused: Bool
+    @State private var showsCommandRules = false
 
     private var thread: ThreadState? { model.selectedThread }
     private var isBusy: Bool { thread?.isBusy ?? false }
@@ -417,6 +415,12 @@ private struct Composer: View {
                 }
             }
             .pickerStyle(.inline)
+            Divider()
+            Button {
+                showsCommandRules = true
+            } label: {
+                Label("Command Rules…", systemImage: "checklist")
+            }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: model.activeLevel.symbolName)
@@ -435,6 +439,9 @@ private struct Composer: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("What the agent may do without asking: \(model.activeLevel.summary)")
+        .sheet(isPresented: $showsCommandRules) {
+            CommandRulesSheet(model: model)
+        }
     }
 }
 
