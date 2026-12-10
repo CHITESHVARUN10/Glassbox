@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/glassbox-core", "crates/glassbox-ffi", "crates/uniffi-bindgen"]
+members = [
+    "crates/glassbox-core",
+    "crates/glassbox-agents",
+    "crates/glassbox-ffi",
+    "crates/uniffi-bindgen",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +16,8 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 glassbox-core = { path = "crates/glassbox-core" }
+glassbox-agents = { path = "crates/glassbox-agents" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time"] }
 uniffi = "0.33"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

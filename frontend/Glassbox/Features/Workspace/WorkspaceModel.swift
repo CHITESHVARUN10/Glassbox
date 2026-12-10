@@ -1,3 +1,4 @@
+import Foundation
 import GlassboxCore
 import Observation
 
@@ -6,6 +7,7 @@ import Observation
 final class WorkspaceModel {
     let project: ProjectRecord
     let fileTree: FileTreeModel
+    let assistant: AssistantModel
     private let core: CoreService
 
     private(set) var documents: [EditorDocument] = []
@@ -15,10 +17,11 @@ final class WorkspaceModel {
     var documentPendingClose: EditorDocument?
     var errorMessage: String?
 
-    init(project: ProjectRecord, core: CoreService) {
+    init(project: ProjectRecord, core: CoreService, agents: AgentCenter) {
         self.project = project
         self.core = core
         fileTree = FileTreeModel(projectID: project.id, core: core)
+        assistant = AssistantModel(projectID: project.id, center: agents, core: core)
     }
 
     var activeDocument: EditorDocument? {
@@ -107,5 +110,49 @@ final class WorkspaceModel {
             ok = await save(document) && ok
         }
         return ok
+    }
+
+    // MARK: Agents
+
+    /// The active editor selection, sent along with a question.
+    func selectionContext() -> SelectionContext? {
+        guard let document = activeDocument, document.unavailableReason == nil,
+              let lines = document.cursor.selectedLines else { return nil }
+        let text = document.text as NSString
+        let range = document.cursor.selection
+        guard range.length > 0, NSMaxRange(range) <= text.length else { return nil }
+        var selected = text.substring(with: range)
+        let limit = 20_000
+        if selected.utf16.count > limit {
+            selected = String(selected.prefix(limit)) + "\n…"
+        }
+        return SelectionContext(
+            path: document.relativePath,
+            startLine: UInt32(lines.lowerBound),
+            endLine: UInt32(lines.upperBound),
+            text: selected
+        )
+    }
+
+    /// Opens a file mentioned by an agent and highlights the lines.
+    func reveal(path: String, lines: ClosedRange<Int>?) async {
+        var relative = path
+        let root = project.rootPath.hasSuffix("/") ? project.rootPath : project.rootPath + "/"
+        if relative.hasPrefix(root) { relative.removeFirst(root.count) }
+        if relative.hasPrefix("./") { relative.removeFirst(2) }
+        await openFile(at: relative)
+        guard let lines, let document = documents.first(where: { $0.id == relative }) else { return }
+        document.revealRequest = RevealRequest(lines: lines)
+    }
+
+    /// After an agent turn: refresh the tree and reload open files the agent changed on disk.
+    /// Files with unsaved edits are left alone.
+    func syncWithDisk() async {
+        await fileTree.refresh()
+        for document in documents where !document.isDirty && document.unavailableReason == nil {
+            guard let file = try? await core.readFile(projectID: project.id, relativePath: document.relativePath),
+                  !document.isDirty, file.text != document.text else { continue }
+            document.reloadFromDisk(file.text)
+        }
     }
 }

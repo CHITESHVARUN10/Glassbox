@@ -4,7 +4,7 @@
 > system works: animated architecture and request-flow diagrams, linked both ways to the exact
 > lines of code responsible, driven by the coding agents you already use.
 
-Status: milestone 1 done, milestone 2 (agents) next. License: **Apache-2.0**.
+Status: milestones 1–2 done, milestone 3 (visuals) next. License: **Apache-2.0**.
 
 ---
 
@@ -135,12 +135,12 @@ Rust core (static lib / xcframework)
 
 1. ✅ **Basics:** Xcode project + Cargo workspace + UniFFI bridge; home screen; local folder / clone;
    file tree; native editor with tree-sitter highlighting; dark glass theme.
-2. **Agents:** Provider trait; Codex (app-server), Claude Code (headless CLI), agy (ACP); chat with
-   streaming, tool-call display, threads, resume cursors, permission levels, edit checkpoints.
-3. **Visuals:** MCP server, scene format, animated canvas, two-way diagram ↔ code linking,
-   selection-aware questions.
-4. **Polish:** usage limits, context meter, compaction, run/output panel, themes, DMG packaging,
-   auto-update (Sparkle).
+2. ✅ **Agents:** Codex (app-server), Claude Code (headless CLI, stream-json), agy (ACP); chat with
+   streaming, tool-call and diff display, threads, resume cursors, permission levels, usage limits,
+   context meter, compaction, selection-aware questions. Edit checkpoints moved to milestone 4.
+3. **Visuals:** MCP server, scene format, animated canvas, two-way diagram ↔ code linking.
+4. **Polish:** edit checkpoints + one-click revert, command allowlists, run/output panel, themes,
+   DMG packaging, auto-update (Sparkle).
 5. **Later:** OpenCode, git commit comparison, importing terminal sessions, domain animation
    templates (networking, crypto, DB queries, …).
 

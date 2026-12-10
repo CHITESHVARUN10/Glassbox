@@ -1,0 +1,173 @@
+import Foundation
+import GlassboxCore
+import Observation
+
+/// Receives events from Rust (on a background thread) and forwards them, in order, to an
+/// `AsyncStream` consumed on the main actor.
+nonisolated final class AgentEventBridge: AgentEventListener {
+    private let continuation: AsyncStream<AgentEvent>.Continuation
+
+    init(continuation: AsyncStream<AgentEvent>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func onEvent(event: AgentEvent) {
+        continuation.yield(event)
+    }
+}
+
+/// Live state of one conversation.
+@Observable
+final class ThreadState: Identifiable {
+    private(set) var thread: AgentThread
+    private(set) var items: [TranscriptItem] = []
+    @ObservationIgnored private var indexByID: [String: Int] = [:]
+
+    var activity: ThreadActivity = .idle
+    private(set) var permissions: [PermissionRequest] = []
+    private(set) var contextUsed: UInt64?
+    private(set) var contextWindow: UInt64?
+    var hasLoadedItems = false
+    /// Increments whenever a turn ends (used to resync the editor with disk).
+    private(set) var completedTurns = 0
+
+    var id: String { thread.id }
+    var isBusy: Bool { activity != .idle }
+
+    init(thread: AgentThread) {
+        self.thread = thread
+    }
+
+    func update(_ thread: AgentThread) {
+        self.thread = thread
+    }
+
+    func replaceItems(_ items: [TranscriptItem]) {
+        // Keep anything that streamed in while we were loading from disk.
+        var merged = items
+        let loaded = Set(items.map(\.id))
+        merged.append(contentsOf: self.items.filter { !loaded.contains($0.id) })
+        self.items = merged
+        rebuildIndex()
+        hasLoadedItems = true
+    }
+
+    func upsert(_ item: TranscriptItem) {
+        if let index = indexByID[item.id] {
+            items[index] = item
+        } else {
+            indexByID[item.id] = items.count
+            items.append(item)
+        }
+    }
+
+    func append(delta: String, to itemID: String) {
+        guard let index = indexByID[itemID] else { return }
+        let item = items[index]
+        let content: ItemContent
+        switch item.content {
+        case .agentMessage(let text): content = .agentMessage(text: text + delta)
+        case .reasoning(let text): content = .reasoning(text: text + delta)
+        default: return
+        }
+        items[index] = TranscriptItem(id: item.id, content: content, status: item.status, createdAt: item.createdAt)
+    }
+
+    func addPermission(_ request: PermissionRequest) {
+        permissions.append(request)
+    }
+
+    func removePermission(id: String) {
+        permissions.removeAll { $0.id == id }
+    }
+
+    func setContext(used: UInt64, window: UInt64?) {
+        contextUsed = used
+        if let window { contextWindow = window }
+    }
+
+    func turnCompleted() {
+        completedTurns += 1
+    }
+
+    private func rebuildIndex() {
+        indexByID = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// App-wide agent state: provider detection, usage limits, and every thread's live state.
+@Observable
+final class AgentCenter {
+    private let core: CoreService
+
+    private(set) var providers: [ProviderStatus] = []
+    private(set) var isDetectingProviders = false
+    private(set) var rateLimits: [AgentProvider: [RateLimitWindow]] = [:]
+    @ObservationIgnored private var threads: [String: ThreadState] = [:]
+
+    init(core: CoreService) {
+        self.core = core
+        let (stream, continuation) = AsyncStream.makeStream(of: AgentEvent.self)
+        core.setAgentListener(AgentEventBridge(continuation: continuation))
+        Task { [weak self] in
+            for await event in stream {
+                self?.handle(event)
+            }
+        }
+    }
+
+    // MARK: Providers
+
+    func detectProviders(force: Bool = false) async {
+        guard force || providers.isEmpty, !isDetectingProviders else { return }
+        isDetectingProviders = true
+        providers = await core.agentProviders()
+        isDetectingProviders = false
+    }
+
+    func status(of provider: AgentProvider) -> ProviderStatus? {
+        providers.first { $0.provider == provider }
+    }
+
+    // MARK: Threads
+
+    /// The shared live state for a thread (created on first use).
+    func state(for thread: AgentThread) -> ThreadState {
+        if let state = threads[thread.id] {
+            state.update(thread)
+            return state
+        }
+        let state = ThreadState(thread: thread)
+        threads[thread.id] = state
+        return state
+    }
+
+    func forget(threadID: String) {
+        threads[threadID] = nil
+    }
+
+    // MARK: Events
+
+    private func handle(_ event: AgentEvent) {
+        switch event {
+        case .threadChanged(let thread):
+            threads[thread.id]?.update(thread)
+        case .activityChanged(let threadID, let activity):
+            threads[threadID]?.activity = activity
+        case .itemUpserted(let threadID, let item):
+            threads[threadID]?.upsert(item)
+        case .itemDelta(let threadID, let itemID, let delta):
+            threads[threadID]?.append(delta: delta, to: itemID)
+        case .permissionRequested(let request):
+            threads[request.threadId]?.addPermission(request)
+        case .permissionResolved(let threadID, let requestID):
+            threads[threadID]?.removePermission(id: requestID)
+        case .turnCompleted(let threadID, _):
+            threads[threadID]?.turnCompleted()
+        case .contextUsage(let threadID, let used, let window):
+            threads[threadID]?.setContext(used: used, window: window)
+        case .rateLimits(let provider, let windows):
+            rateLimits[provider] = windows
+        }
+    }
+}

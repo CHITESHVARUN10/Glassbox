@@ -17,7 +17,7 @@ struct WorkspaceView: View {
             EditorArea(model: model)
         }
         .inspector(isPresented: $model.showsAssistant) {
-            AssistantPanel(model: model)
+            AssistantPanel(workspace: model)
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
         }
         .navigationTitle(model.project.name)
@@ -119,7 +119,9 @@ private struct EditorArea: View {
                             document: document,
                             theme: themeStore.theme,
                             fontSize: themeStore.editorFontSize,
-                            showsLineNumbers: themeStore.showsLineNumbers
+                            showsLineNumbers: themeStore.showsLineNumbers,
+                            revealRequest: document.revealRequest,
+                            contentRevision: document.contentRevision
                         )
                         .id(document.id)
                     }

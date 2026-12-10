@@ -11,6 +11,15 @@ struct CursorInfo: Equatable {
     var selectedLength = 0
     /// 1-based inclusive line span of the selection, when something is selected.
     var selectedLines: ClosedRange<Int>?
+    /// The selected UTF-16 range.
+    var selection = NSRange(location: 0, length: 0)
+}
+
+/// Ask the editor to scroll to and select some lines (e.g. from a `path:line` link).
+struct RevealRequest: Equatable {
+    let id = UUID()
+    /// 1-based, inclusive.
+    let lines: ClosedRange<Int>
 }
 
 /// An open file in the editor.
@@ -26,6 +35,10 @@ final class EditorDocument: Identifiable {
     private(set) var text: String
     private(set) var isDirty = false
     var cursor = CursorInfo()
+    /// Pending scroll-to-lines request, consumed by the editor.
+    var revealRequest: RevealRequest?
+    /// Bumped when the buffer is replaced from disk (e.g. after an agent edited the file).
+    private(set) var contentRevision = 0
     /// When set, the file can't be shown (binary, too large, …) and this explains why.
     let unavailableReason: String?
 
@@ -60,6 +73,14 @@ final class EditorDocument: Identifiable {
         text = newText
         let dirty = newText != savedText
         if dirty != isDirty { isDirty = dirty }
+    }
+
+    /// Replace the buffer with the file's new contents on disk. Only for clean documents.
+    func reloadFromDisk(_ newText: String) {
+        text = newText
+        savedText = newText
+        isDirty = false
+        contentRevision += 1
     }
 
     func markSaved(_ savedText: String) {

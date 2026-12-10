@@ -53,6 +53,62 @@ nonisolated final class CoreService: Sendable {
         try engine.writeFile(projectId: projectID, relativePath: relativePath, text: text)
     }
 
+    // MARK: Agents
+
+    /// Events stream through `listener` on a background thread, in order.
+    func setAgentListener(_ listener: AgentEventListener) {
+        engine.setAgentListener(listener: listener)
+    }
+
+    /// Stop all agent processes (app quit).
+    func shutdownAgents() {
+        engine.shutdownAgents()
+    }
+
+    @concurrent func agentProviders() async -> [ProviderStatus] {
+        engine.agentProviders()
+    }
+
+    @concurrent func agentThreads(projectID: String) async throws -> [AgentThread] {
+        try engine.agentThreads(projectId: projectID)
+    }
+
+    @concurrent func createAgentThread(projectID: String, provider: AgentProvider, level: PermissionLevel) async throws -> AgentThread {
+        try engine.createAgentThread(projectId: projectID, provider: provider, permissionLevel: level)
+    }
+
+    @concurrent func agentItems(threadID: String) async throws -> [TranscriptItem] {
+        try engine.agentThreadItems(threadId: threadID)
+    }
+
+    @concurrent func sendAgentMessage(threadID: String, text: String, selection: SelectionContext?) async throws {
+        try engine.sendAgentMessage(threadId: threadID, text: text, selection: selection)
+    }
+
+    @concurrent func interruptAgent(threadID: String) async {
+        engine.interruptAgent(threadId: threadID)
+    }
+
+    @concurrent func compactAgentThread(threadID: String) async throws {
+        try engine.compactAgentThread(threadId: threadID)
+    }
+
+    @concurrent func respondToPermission(requestID: String, decision: PermissionDecision) async {
+        engine.respondToPermission(requestId: requestID, decision: decision)
+    }
+
+    @concurrent func setAgentPermissionLevel(threadID: String, level: PermissionLevel) async throws {
+        try engine.setAgentPermissionLevel(threadId: threadID, level: level)
+    }
+
+    @concurrent func renameAgentThread(threadID: String, title: String) async throws {
+        try engine.renameAgentThread(threadId: threadID, title: title)
+    }
+
+    @concurrent func deleteAgentThread(threadID: String) async throws {
+        try engine.deleteAgentThread(threadId: threadID)
+    }
+
     // MARK: Highlighting
 
     /// Stateless; spans are in UTF-16 offsets, directly usable as `NSRange`s.

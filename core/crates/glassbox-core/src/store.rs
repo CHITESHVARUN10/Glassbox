@@ -47,7 +47,46 @@ const MIGRATIONS: &[&str] = &[
         last_opened_at INTEGER NOT NULL
     );
     CREATE INDEX projects_last_opened ON projects(last_opened_at DESC);",
+    // v2: agent threads and their transcripts
+    "CREATE TABLE agent_threads (
+        id               TEXT PRIMARY KEY NOT NULL,
+        project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        provider         TEXT NOT NULL,
+        title            TEXT NOT NULL,
+        permission_level TEXT NOT NULL,
+        model            TEXT,
+        resume_cursor    TEXT,
+        created_at       INTEGER NOT NULL,
+        updated_at       INTEGER NOT NULL
+    );
+    CREATE INDEX agent_threads_by_project ON agent_threads(project_id, updated_at DESC);
+    CREATE TABLE agent_items (
+        thread_id  TEXT NOT NULL REFERENCES agent_threads(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        payload    TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, id)
+    );",
 ];
+
+/// A persisted agent conversation. Enum-like fields are stored as strings; the agents crate
+/// owns their meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentThreadRow {
+    pub id: String,
+    pub project_id: String,
+    pub provider: String,
+    pub title: String,
+    pub permission_level: String,
+    pub model: Option<String>,
+    /// Provider-specific id used to resume the conversation (Codex thread id, Claude session
+    /// id, ACP session id).
+    pub resume_cursor: Option<String>,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Unix seconds.
+    pub updated_at: i64,
+}
 
 pub struct Store {
     conn: Connection,
@@ -164,6 +203,109 @@ impl Store {
             .execute("DELETE FROM projects WHERE id = ?1", [id])?;
         Ok(())
     }
+    // ---- Agent threads ----------------------------------------------------------------
+
+    fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<AgentThreadRow> {
+        Ok(AgentThreadRow {
+            id: row.get("id")?,
+            project_id: row.get("project_id")?,
+            provider: row.get("provider")?,
+            title: row.get("title")?,
+            permission_level: row.get("permission_level")?,
+            model: row.get("model")?,
+            resume_cursor: row.get("resume_cursor")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    pub fn insert_thread(&self, thread: &AgentThreadRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO agent_threads
+                (id, project_id, provider, title, permission_level, model, resume_cursor, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                thread.id,
+                thread.project_id,
+                thread.provider,
+                thread.title,
+                thread.permission_level,
+                thread.model,
+                thread.resume_cursor,
+                thread.created_at,
+                thread.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Overwrite the mutable fields of a thread.
+    pub fn update_thread(&self, thread: &AgentThreadRow) -> Result<()> {
+        self.conn.execute(
+            "UPDATE agent_threads
+             SET title = ?2, permission_level = ?3, model = ?4, resume_cursor = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                thread.id,
+                thread.title,
+                thread.permission_level,
+                thread.model,
+                thread.resume_cursor,
+                thread.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn thread(&self, id: &str) -> Result<Option<AgentThreadRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM agent_threads WHERE id = ?1",
+                [id],
+                Self::thread_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn threads_for_project(&self, project_id: &str) -> Result<Vec<AgentThreadRow>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT * FROM agent_threads WHERE project_id = ?1 ORDER BY updated_at DESC, created_at DESC",
+        )?;
+        let rows = stmt.query_map([project_id], Self::thread_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_thread(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM agent_threads WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Insert or replace a transcript item. Items keep their original insertion order.
+    pub fn upsert_item(
+        &self,
+        thread_id: &str,
+        item_id: &str,
+        payload: &str,
+        created_at: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO agent_items (thread_id, id, payload, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(thread_id, id) DO UPDATE SET payload = excluded.payload",
+            params![thread_id, item_id, payload, created_at],
+        )?;
+        Ok(())
+    }
+
+    /// Transcript item payloads in insertion order.
+    pub fn items(&self, thread_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT payload FROM agent_items WHERE thread_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([thread_id], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -206,6 +348,46 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].name, "b");
         assert!(store.project(&a.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn threads_and_items_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project(new("a", "/a")).unwrap();
+        let mut thread = AgentThreadRow {
+            id: "t1".into(),
+            project_id: project.id.clone(),
+            provider: "codex".into(),
+            title: "New chat".into(),
+            permission_level: "explain".into(),
+            model: None,
+            resume_cursor: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        store.insert_thread(&thread).unwrap();
+        thread.resume_cursor = Some("abc".into());
+        thread.updated_at = 2;
+        store.update_thread(&thread).unwrap();
+        assert_eq!(
+            store
+                .thread("t1")
+                .unwrap()
+                .unwrap()
+                .resume_cursor
+                .as_deref(),
+            Some("abc")
+        );
+
+        store.upsert_item("t1", "i1", "one", 1).unwrap();
+        store.upsert_item("t1", "i2", "two", 2).unwrap();
+        store.upsert_item("t1", "i1", "one-updated", 1).unwrap();
+        assert_eq!(store.items("t1").unwrap(), vec!["one-updated", "two"]);
+
+        // Removing the project cascades to its threads and items.
+        store.remove_project(&project.id).unwrap();
+        assert!(store.thread("t1").unwrap().is_none());
+        assert!(store.items("t1").unwrap().is_empty());
     }
 
     #[test]

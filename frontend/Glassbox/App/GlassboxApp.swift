@@ -11,6 +11,10 @@ struct GlassboxApp: App {
                 .environment(appModel)
                 .environment(themeStore)
                 .frame(minWidth: 960, minHeight: 620)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    // Stop agent CLIs cleanly instead of leaving orphans.
+                    appModel.core.shutdownAgents()
+                }
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified)

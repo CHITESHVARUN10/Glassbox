@@ -7,9 +7,11 @@ Glassbox is a native macOS app that explains codebases. It doesn't stop at text 
 ways to the exact lines of code responsible. Under the hood it uses the coding agents you already
 have: Codex, Claude Code and Antigravity.
 
-> 🚧 **Status: early development (Phase 1 of 5).** You can open or clone projects, browse files,
-> and read and edit code with syntax highlighting. AI explanations arrive in Phase 2. This README
-> describes what Glassbox is being built to do.
+> 🚧 **Status: early development (Phase 2 of 5).** You can open or clone projects, edit code with
+> syntax highlighting, and chat about it with Codex, Claude Code or Antigravity: streaming answers,
+> clickable `path:line` references, selection-aware questions, sticky sessions, permission levels,
+> usage limits and context meter. Animated diagrams arrive in Phase 3. This README describes what
+> Glassbox is being built to do.
 
 ---
 
@@ -92,18 +94,24 @@ make lint        # rustfmt + clippy
 After changing Rust code, run `make core` (or `make core-debug` for faster builds) before building
 in Xcode. For development you can open a project directly:
 `open frontend/build/DerivedData/Build/Products/Debug/Glassbox.app --args --open ~/code/app --file src/main.rs`.
+Add `--ask "How does startup work?" --provider claude_code` (or `codex`, `antigravity`) to start a chat.
+
+Agents need their CLIs installed and signed in: `codex`, `claude`, and `agy` ≥ 1.5 (run `agy update`
+for ACP support). Live protocol tests run against your real accounts:
+`cd core && cargo test -p glassbox-agents --test live -- --ignored`.
 
 ### Repository layout
 
 ```
 core/                         Rust workspace
   crates/glassbox-core/       engine: projects, file system, tree-sitter highlighting, SQLite
+  crates/glassbox-agents/     agent hub: Codex app-server, Claude Code stream-json, ACP (agy); permissions
   crates/glassbox-ffi/        UniFFI layer exposing the engine to Swift (no logic of its own)
   crates/uniffi-bindgen/      version-locked bindings generator
 frontend/                     SwiftUI app
   project.yml                 XcodeGen spec (the .xcodeproj is generated, not committed)
   Glassbox/                   app sources: App/, Core/, Theme/, Features/{Home,Workspace,FileTree,Editor,Assistant,Settings}
-  GlassboxTests/              Swift tests of the Swift ⇄ Rust bridge
+  GlassboxTests/              Swift tests (Rust bridge, assistant)
   Packages/GlassboxCore/      local Swift package wrapping the generated xcframework + bindings
 scripts/build-core.sh         cargo → xcframework + Swift bindings
 docs/VISION.md                product vision and design
@@ -112,9 +120,10 @@ docs/VISION.md                product vision and design
 ## Roadmap
 
 1. ✅ **Basics:** app shell, Rust core, project picker, file tree, native editor, theming
-2. **Agents:** Codex, Claude Code and agy; chat, sessions, permissions
+2. ✅ **Agents:** Codex, Claude Code and agy; chat, sticky sessions, permissions, usage limits, context
+   meter, compaction
 3. **Visuals:** MCP server, scene format, animated canvas, diagram ↔ code linking
-4. **Polish:** usage limits, context meter, compaction, run panel, themes, DMG + auto-update
+4. **Polish:** edit checkpoints + revert, run panel, themes, DMG + auto-update
 5. **Later:** OpenCode, git commit comparison, domain-specific animation templates
 
 ## License

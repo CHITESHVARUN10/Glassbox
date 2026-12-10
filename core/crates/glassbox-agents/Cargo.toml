@@ -1,0 +1,20 @@
+[package]
+name = "glassbox-agents"
+description = "Glassbox agent hub: drives Codex, Claude Code and ACP agents (Antigravity) as subprocesses."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glassbox-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

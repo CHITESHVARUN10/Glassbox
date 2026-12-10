@@ -11,6 +11,9 @@ struct CodeEditorView: NSViewRepresentable {
     let theme: Theme
     let fontSize: Double
     let showsLineNumbers: Bool
+    /// Passed in (rather than read from `document`) so SwiftUI re-runs `updateNSView`.
+    var revealRequest: RevealRequest?
+    var contentRevision = 0
 
     func makeCoordinator() -> Coordinator {
         Coordinator(document: document)
@@ -40,12 +43,20 @@ struct CodeEditorView: NSViewRepresentable {
 
         coordinator.apply(theme: theme, fontSize: fontSize)
         coordinator.loadDocumentText()
+        if let revealRequest {
+            DispatchQueue.main.async { coordinator.reveal(revealRequest) }
+        }
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         scrollView.rulersVisible = showsLineNumbers
-        context.coordinator.apply(theme: theme, fontSize: fontSize)
+        let coordinator = context.coordinator
+        coordinator.apply(theme: theme, fontSize: fontSize)
+        coordinator.syncContent(revision: contentRevision)
+        if let revealRequest {
+            coordinator.reveal(revealRequest)
+        }
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
@@ -96,9 +107,12 @@ struct CodeEditorView: NSViewRepresentable {
         private var spans: [HighlightSpan] = []
         private var revision = 0
         private var highlightTask: Task<Void, Never>?
+        private var contentRevision: Int
+        private var lastRevealID: UUID?
 
         init(document: EditorDocument) {
             self.document = document
+            contentRevision = document.contentRevision
         }
 
         // MARK: Lifecycle
@@ -122,6 +136,47 @@ struct CodeEditorView: NSViewRepresentable {
             }
             updateCursor()
             scheduleHighlight(debounce: false)
+        }
+
+        /// Picks up a buffer replaced from disk, keeping the caret roughly where it was.
+        func syncContent(revision newRevision: Int) {
+            guard newRevision != contentRevision, let textView else { return }
+            contentRevision = newRevision
+            let selection = textView.selectedRange()
+            let origin = textView.enclosingScrollView?.contentView.bounds.origin
+            textView.string = document.text
+            document.undoManager.removeAllActions()
+            self.revision += 1
+            lineIndex = LineIndex(document.text)
+            ruler?.lineIndex = lineIndex
+            applyBaseAttributes()
+            let length = (document.text as NSString).length
+            textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+            if let origin { textView.scroll(origin) }
+            ruler?.needsDisplay = true
+            updateCursor()
+            scheduleHighlight(debounce: false)
+        }
+
+        /// Selects and scrolls to the requested lines, once per request.
+        func reveal(_ request: RevealRequest) {
+            guard request.id != lastRevealID, let textView else { return }
+            lastRevealID = request.id
+            let starts = lineIndex.starts
+            let length = (textView.string as NSString).length
+            let first = min(max(request.lines.lowerBound, 1), starts.count) - 1
+            let last = min(max(request.lines.upperBound, request.lines.lowerBound), starts.count) - 1
+            let start = starts[first]
+            var end = last + 1 < starts.count ? starts[last + 1] : length
+            if end > start, end <= length, (textView.string as NSString).character(at: end - 1) == 0x0A {
+                end -= 1
+            }
+            let range = NSRange(location: start, length: max(0, end - start))
+            textView.window?.makeFirstResponder(textView)
+            textView.setSelectedRange(range)
+            textView.scrollRangeToVisible(range)
+            textView.showFindIndicator(for: range)
+            document.revealRequest = nil
         }
 
         func saveViewState(scrollView: NSScrollView) {
@@ -251,6 +306,7 @@ struct CodeEditorView: NSViewRepresentable {
             let selection = textView.selectedRange()
             let start = lineIndex.position(of: selection.location)
             var info = CursorInfo(line: start.line, column: start.column, selectedLength: selection.length)
+            info.selection = selection
             if selection.length > 0 {
                 // A selection ending right after a newline doesn't include the next line.
                 let endOffset = max(selection.location, NSMaxRange(selection) - 1)

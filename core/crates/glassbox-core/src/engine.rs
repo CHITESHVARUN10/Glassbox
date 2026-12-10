@@ -2,7 +2,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use crate::{
@@ -20,7 +20,7 @@ const DATABASE_FILE: &str = "glassbox.sqlite3";
 /// `Engine` is `Send + Sync`. Blocking calls (cloning, file I/O) should run off the UI thread.
 pub struct Engine {
     data_dir: PathBuf,
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
 }
 
 impl Engine {
@@ -32,7 +32,7 @@ impl Engine {
         let store = Store::open(data_dir.join(DATABASE_FILE))?;
         Ok(Self {
             data_dir,
-            store: Mutex::new(store),
+            store: Arc::new(Mutex::new(store)),
         })
     }
 
@@ -40,12 +40,17 @@ impl Engine {
     pub fn in_memory() -> Result<Self> {
         Ok(Self {
             data_dir: std::env::temp_dir(),
-            store: Mutex::new(Store::open_in_memory()?),
+            store: Arc::new(Mutex::new(Store::open_in_memory()?)),
         })
     }
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    /// Shared handle to the database, for other subsystems (e.g. the agent hub).
+    pub fn shared_store(&self) -> Arc<Mutex<Store>> {
+        Arc::clone(&self.store)
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -104,7 +109,7 @@ impl Engine {
         self.store().remove_project(project_id)
     }
 
-    fn project_root(&self, project_id: &str) -> Result<PathBuf> {
+    pub fn project_root(&self, project_id: &str) -> Result<PathBuf> {
         self.store()
             .project(project_id)?
             .map(|p| PathBuf::from(p.root_path))

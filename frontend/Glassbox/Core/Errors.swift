@@ -11,6 +11,7 @@ extension GlassboxError {
              .GitUnavailable(let message),
              .CloneFailed(let message),
              .BinaryFile(let message),
+             .Agent(let message),
              .Internal(let message):
             message
         case .FileTooLarge(let message, _, _):

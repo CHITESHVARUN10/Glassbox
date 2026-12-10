@@ -1,0 +1,578 @@
+//! Agent Client Protocol (ACP) client, used for Antigravity (`agy acp`) and any other ACP agent.
+//!
+//! JSON-RPC 2.0 over stdio: `initialize` → `session/new` | `session/load` → `session/prompt`
+//! (resolves when the turn ends), with `session/update` notifications for streamed content and
+//! tool calls, and agent→client requests for `session/request_permission` and the
+//! `fs/read_text_file` / `fs/write_text_file` capabilities (served through Glassbox's project
+//! sandbox).
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use serde_json::{Value, json};
+use tokio::{process::Child, sync::mpsc};
+
+use super::{DeltaKind, Emitter, ProviderEvent, SessionConfig, StderrTail, clip, spawn_child};
+use crate::{
+    AgentError, Result,
+    prompt::GLASSBOX_INSTRUCTIONS,
+    rpc::{Incoming, RpcClient},
+    types::{
+        ItemContent, ItemStatus, PermissionDecision, ToolKind, TranscriptItem, TurnOutcome,
+        now_millis,
+    },
+};
+
+#[derive(Clone)]
+struct ToolState {
+    tool: ToolKind,
+    title: String,
+    detail: Option<String>,
+    output: Option<String>,
+    status: ItemStatus,
+}
+
+#[derive(Default)]
+struct State {
+    /// True while `session/load` replays history we already have.
+    replaying: bool,
+    turn: u64,
+    tools: HashMap<String, ToolState>,
+}
+
+pub struct AcpSession {
+    rpc: Arc<RpcClient>,
+    child: tokio::sync::Mutex<Child>,
+    session_id: String,
+    state: Arc<Mutex<State>>,
+    emitter: Emitter,
+    /// New sessions get Glassbox's instructions prepended to the first prompt (ACP has no
+    /// system-prompt parameter).
+    needs_instructions: AtomicBool,
+}
+
+impl AcpSession {
+    pub(crate) async fn start(
+        config: SessionConfig,
+        args: Vec<String>,
+        emitter: Emitter,
+    ) -> Result<Self> {
+        let spawned = spawn_child(&config, &args)?;
+        let (rpc, incoming) = RpcClient::start(spawned.stdin, spawned.stdout, true);
+        let stderr = spawned.stderr;
+        let state = Arc::new(Mutex::new(State::default()));
+
+        tokio::spawn(event_loop(
+            Arc::clone(&rpc),
+            incoming,
+            emitter.clone(),
+            Arc::clone(&state),
+            config.cwd.clone(),
+            stderr.clone(),
+        ));
+
+        let init = rpc
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": {
+                        "fs": { "readTextFile": true, "writeTextFile": true },
+                        "terminal": false,
+                    },
+                    "clientInfo": { "name": "glassbox", "title": "Glassbox", "version": env!("CARGO_PKG_VERSION") },
+                }),
+            )
+            .await
+            .map_err(|e| AgentError::Spawn(stderr.summary().unwrap_or_else(|| e.to_string())))?;
+        let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
+        let cwd = config.cwd.to_string_lossy().into_owned();
+
+        let mut resumed = None;
+        if let Some(cursor) = config.resume_cursor.as_ref().filter(|_| can_load) {
+            state.lock().unwrap().replaying = true;
+            let result = rpc
+                .request(
+                    "session/load",
+                    json!({ "sessionId": cursor, "cwd": cwd, "mcpServers": [] }),
+                )
+                .await;
+            state.lock().unwrap().replaying = false;
+            match result {
+                Ok(_) => resumed = Some(cursor.clone()),
+                Err(error) => {
+                    tracing::warn!(%error, "ACP session/load failed; starting a new session");
+                    emitter.emit(ProviderEvent::Notice(
+                        "Couldn't resume the previous session, so a new one was started. Earlier context isn't available to the agent.".into(),
+                    ));
+                }
+            }
+        } else if config.resume_cursor.is_some() {
+            emitter.emit(ProviderEvent::Notice(
+                "This agent can't resume sessions, so a new one was started.".into(),
+            ));
+        }
+
+        let (session_id, needs_instructions) = match resumed {
+            Some(id) => (id, false),
+            None => {
+                let response = rpc
+                    .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+                    .await
+                    .map_err(|e| AgentError::Spawn(sign_in_hint(&init, e)))?;
+                let id = response["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        AgentError::Protocol("session/new returned no sessionId".into())
+                    })?
+                    .to_owned();
+                (id, true)
+            }
+        };
+        emitter.emit(ProviderEvent::ResumeCursor(session_id.clone()));
+
+        Ok(Self {
+            rpc,
+            child: tokio::sync::Mutex::new(spawned.child),
+            session_id,
+            state,
+            emitter,
+            needs_instructions: AtomicBool::new(needs_instructions),
+        })
+    }
+
+    pub(crate) async fn prompt(&self, text: String) -> Result<()> {
+        let text = if self.needs_instructions.swap(false, Ordering::SeqCst) {
+            format!(
+                "<glassbox-instructions>\n{GLASSBOX_INSTRUCTIONS}\n</glassbox-instructions>\n\n{text}"
+            )
+        } else {
+            text
+        };
+        self.state.lock().unwrap().turn += 1;
+        self.emitter.emit(ProviderEvent::TurnStarted);
+
+        // `session/prompt` resolves only when the turn ends.
+        let rpc = Arc::clone(&self.rpc);
+        let emitter = self.emitter.clone();
+        let session_id = self.session_id.clone();
+        tokio::spawn(async move {
+            let result = rpc
+                .request(
+                    "session/prompt",
+                    json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] }),
+                )
+                .await;
+            let outcome = match result {
+                Ok(response) => match response["stopReason"].as_str() {
+                    Some("cancelled") => TurnOutcome::Interrupted,
+                    Some("refusal") => TurnOutcome::Failed {
+                        message: "The agent declined to continue.".into(),
+                    },
+                    _ => TurnOutcome::Completed,
+                },
+                Err(AgentError::Exited) => return, // reported via Exited
+                Err(error) => TurnOutcome::Failed {
+                    message: error.to_string(),
+                },
+            };
+            emitter.emit(ProviderEvent::TurnCompleted(outcome));
+        });
+        Ok(())
+    }
+
+    pub(crate) async fn interrupt(&self) -> Result<()> {
+        self.rpc
+            .notify(
+                "session/cancel",
+                Some(json!({ "sessionId": self.session_id })),
+            )
+            .await
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let _ = self.child.lock().await.kill().await;
+    }
+}
+
+fn sign_in_hint(init: &Value, error: AgentError) -> String {
+    let methods = init["authMethods"].as_array().map(Vec::len).unwrap_or(0);
+    if methods > 0 {
+        format!("{error}. You may need to sign in to this agent in a terminal first.")
+    } else {
+        error.to_string()
+    }
+}
+
+async fn event_loop(
+    rpc: Arc<RpcClient>,
+    mut incoming: mpsc::UnboundedReceiver<Incoming>,
+    emitter: Emitter,
+    state: Arc<Mutex<State>>,
+    root: PathBuf,
+    stderr: StderrTail,
+) {
+    while let Some(message) = incoming.recv().await {
+        match message {
+            Incoming::Notification { method, params } if method == "session/update" => {
+                handle_update(&params["update"], &emitter, &state, &root);
+            }
+            Incoming::Notification { .. } => {}
+            Incoming::Request { id, method, params } => {
+                let rpc = Arc::clone(&rpc);
+                let emitter = emitter.clone();
+                let state = Arc::clone(&state);
+                let root = root.clone();
+                tokio::spawn(async move {
+                    handle_request(&rpc, id, &method, &params, &emitter, &state, &root).await;
+                });
+            }
+        }
+    }
+    emitter.emit(ProviderEvent::Exited(stderr.summary()));
+}
+
+fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: &Path) {
+    let (replaying, turn) = {
+        let state = state.lock().unwrap();
+        (state.replaying, state.turn)
+    };
+    if replaying {
+        return;
+    }
+    let text_of = |content: &Value| content["text"].as_str().map(str::to_owned);
+    match update["sessionUpdate"].as_str().unwrap_or_default() {
+        "agent_message_chunk" | "agent_thought_chunk" => {
+            let kind = if update["sessionUpdate"] == "agent_message_chunk" {
+                DeltaKind::Message
+            } else {
+                DeltaKind::Reasoning
+            };
+            let Some(text) = text_of(&update["content"]).filter(|t| !t.is_empty()) else {
+                return;
+            };
+            let suffix = if kind == DeltaKind::Message {
+                "message"
+            } else {
+                "thought"
+            };
+            let item_id = update["messageId"]
+                .as_str()
+                .map(|id| format!("{id}:{suffix}"))
+                .unwrap_or_else(|| format!("turn-{turn}-{suffix}"));
+            emitter.emit(ProviderEvent::Delta {
+                item_id,
+                kind,
+                text,
+            });
+        }
+        "tool_call" | "tool_call_update" => {
+            let Some(id) = update["toolCallId"].as_str() else {
+                return;
+            };
+            let snapshot = {
+                let mut state = state.lock().unwrap();
+                let entry = state
+                    .tools
+                    .entry(id.to_owned())
+                    .or_insert_with(|| ToolState {
+                        tool: ToolKind::Other,
+                        title: "Tool call".into(),
+                        detail: None,
+                        output: None,
+                        status: ItemStatus::InProgress,
+                    });
+                if let Some(kind) = update["kind"].as_str() {
+                    entry.tool = tool_kind(kind);
+                }
+                if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty()) {
+                    entry.title = title.to_owned();
+                }
+                if let Some(path) = update["locations"][0]["path"].as_str() {
+                    entry.detail = Some(relative(path, root));
+                }
+                if let Some(status) = update["status"].as_str() {
+                    entry.status = match status {
+                        "completed" => ItemStatus::Completed,
+                        "failed" => ItemStatus::Failed,
+                        _ => ItemStatus::InProgress,
+                    };
+                }
+                if let Some(output) = tool_output(&update["content"], root) {
+                    entry.output = Some(output);
+                }
+                entry.clone()
+            };
+            emitter.item(TranscriptItem {
+                id: id.to_owned(),
+                content: ItemContent::ToolCall {
+                    tool: snapshot.tool,
+                    title: snapshot.title,
+                    detail: snapshot.detail,
+                    output: snapshot.output,
+                },
+                status: snapshot.status,
+                created_at: now_millis(),
+            });
+        }
+        "usage_update" => {
+            if let Some(used) = update["used"].as_u64() {
+                emitter.emit(ProviderEvent::ContextUsage {
+                    used,
+                    window: update["size"].as_u64(),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn tool_kind(kind: &str) -> ToolKind {
+    match kind {
+        "read" => ToolKind::Read,
+        "edit" => ToolKind::Edit,
+        "delete" => ToolKind::Delete,
+        "move" => ToolKind::Move,
+        "search" => ToolKind::Search,
+        "execute" => ToolKind::Execute,
+        "think" => ToolKind::Think,
+        "fetch" => ToolKind::Fetch,
+        _ => ToolKind::Other,
+    }
+}
+
+fn tool_output(content: &Value, root: &Path) -> Option<String> {
+    let parts: Vec<String> = content
+        .as_array()?
+        .iter()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("content") => part["content"]["text"].as_str().map(str::to_owned),
+            Some("diff") => part["path"]
+                .as_str()
+                .map(|p| format!("Edited {}", relative(p, root))),
+            _ => None,
+        })
+        .collect();
+    (!parts.is_empty()).then(|| clip(&parts.join("\n"), 4000))
+}
+
+fn relative(path: &str, root: &Path) -> String {
+    Path::new(path)
+        .strip_prefix(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+/// Absolute path from the agent → project-relative path, refusing anything outside the root.
+fn project_relative(path: &str, root: &Path) -> std::result::Result<String, String> {
+    let candidate = Path::new(path);
+    let rel = if candidate.is_absolute() {
+        candidate
+            .strip_prefix(root)
+            .map_err(|_| format!("{path} is outside the project"))?
+    } else {
+        candidate
+    };
+    Ok(rel.to_string_lossy().into_owned())
+}
+
+async fn handle_request(
+    rpc: &RpcClient,
+    id: Value,
+    method: &str,
+    params: &Value,
+    emitter: &Emitter,
+    state: &Mutex<State>,
+    root: &Path,
+) {
+    match method {
+        "session/request_permission" => {
+            let call = &params["toolCall"];
+            let known = call["toolCallId"]
+                .as_str()
+                .and_then(|id| state.lock().unwrap().tools.get(id).cloned());
+            let tool = call["kind"]
+                .as_str()
+                .map(tool_kind)
+                .or(known.as_ref().map(|t| t.tool))
+                .unwrap_or(ToolKind::Other);
+            let title = call["title"]
+                .as_str()
+                .map(str::to_owned)
+                .or(known.as_ref().map(|t| t.title.clone()))
+                .unwrap_or_else(|| "Allow this action?".into());
+            let detail = call["locations"][0]["path"]
+                .as_str()
+                .map(|p| relative(p, root));
+            let decision = emitter.request_permission(tool, title, detail).await;
+
+            let options = params["options"].as_array().cloned().unwrap_or_default();
+            let pick = |kinds: &[&str]| {
+                kinds.iter().find_map(|kind| {
+                    options
+                        .iter()
+                        .find(|o| o["kind"] == *kind)
+                        .and_then(|o| o["optionId"].as_str().map(str::to_owned))
+                })
+            };
+            let option = match decision {
+                PermissionDecision::AllowOnce => pick(&["allow_once", "allow_always"]),
+                PermissionDecision::AllowForSession => pick(&["allow_always", "allow_once"]),
+                PermissionDecision::Deny => pick(&["reject_once", "reject_always"]),
+            };
+            let outcome = match option {
+                Some(option_id) => json!({ "outcome": "selected", "optionId": option_id }),
+                None => json!({ "outcome": "cancelled" }),
+            };
+            let _ = rpc.respond(id, json!({ "outcome": outcome })).await;
+        }
+        "fs/read_text_file" => {
+            let result = project_relative(params["path"].as_str().unwrap_or_default(), root)
+                .and_then(|rel| {
+                    glassbox_core::fs::read_text_file(
+                        root,
+                        &rel,
+                        glassbox_core::fs::DEFAULT_MAX_FILE_BYTES,
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(file) => {
+                    let content = slice_lines(
+                        &file.text,
+                        params["line"].as_u64(),
+                        params["limit"].as_u64(),
+                    );
+                    let _ = rpc.respond(id, json!({ "content": content })).await;
+                }
+                Err(message) => {
+                    let _ = rpc.respond_error(id, -32000, &message).await;
+                }
+            }
+        }
+        "fs/write_text_file" => {
+            let result = project_relative(params["path"].as_str().unwrap_or_default(), root)
+                .and_then(|rel| {
+                    glassbox_core::fs::write_text_file(
+                        root,
+                        &rel,
+                        params["content"].as_str().unwrap_or_default(),
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(()) => {
+                    let _ = rpc.respond(id, Value::Null).await;
+                }
+                Err(message) => {
+                    let _ = rpc.respond_error(id, -32000, &message).await;
+                }
+            }
+        }
+        _ => {
+            let _ = rpc
+                .respond_error(id, -32601, &format!("Glassbox does not support {method}"))
+                .await;
+        }
+    }
+}
+
+/// Apply ACP's optional 1-based `line` and `limit` to file text.
+fn slice_lines(text: &str, line: Option<u64>, limit: Option<u64>) -> String {
+    if line.is_none() && limit.is_none() {
+        return text.to_owned();
+    }
+    let start = line.unwrap_or(1).saturating_sub(1) as usize;
+    let lines = text.split_inclusive('\n').skip(start);
+    match limit {
+        Some(limit) => lines.take(limit as usize).collect(),
+        None => lines.collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slices_lines() {
+        let text = "a\nb\nc\nd\n";
+        assert_eq!(slice_lines(text, None, None), text);
+        assert_eq!(slice_lines(text, Some(2), Some(2)), "b\nc\n");
+        assert_eq!(slice_lines(text, Some(4), None), "d\n");
+    }
+
+    /// ACP round trip against OpenCode (`opencode acp`), which speaks the same protocol as
+    /// `agy acp`. Run with `cargo test -p glassbox-agents acp_live -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "talks to the real OpenCode CLI"]
+    async fn acp_live_round_trip() {
+        use crate::{env::ShellEnvironment, providers::Envelope};
+
+        let env = ShellEnvironment::detect().await;
+        let Some(program) = env.find("opencode") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let config = SessionConfig {
+            program,
+            env_path: env.path.clone(),
+            cwd: dir.path().canonicalize().unwrap(),
+            level: crate::types::PermissionLevel::Explain,
+            resume_cursor: None,
+            model: None,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
+        let session =
+            AcpSession::start(config, vec!["acp".into()], Emitter::new("t".into(), 1, tx))
+                .await
+                .expect("ACP session starts");
+        session
+            .prompt("Reply with exactly: pong".into())
+            .await
+            .unwrap();
+
+        let mut text = String::new();
+        let mut cursor = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let envelope = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("turn finishes")
+                .unwrap();
+            match envelope.event {
+                ProviderEvent::ResumeCursor(_) => cursor = true,
+                ProviderEvent::Delta {
+                    kind: DeltaKind::Message,
+                    text: t,
+                    ..
+                } => text.push_str(&t),
+                ProviderEvent::TurnCompleted(outcome) => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                other => println!("{other:?}"),
+            }
+        }
+        assert!(cursor, "no session id reported");
+        assert!(
+            text.to_lowercase().contains("pong"),
+            "unexpected reply: {text}"
+        );
+        session.shutdown().await;
+    }
+
+    #[test]
+    fn keeps_paths_inside_root() {
+        let root = Path::new("/p");
+        assert_eq!(project_relative("/p/src/a.rs", root).unwrap(), "src/a.rs");
+        assert!(project_relative("/etc/passwd", root).is_err());
+        assert_eq!(project_relative("src/a.rs", root).unwrap(), "src/a.rs");
+    }
+}

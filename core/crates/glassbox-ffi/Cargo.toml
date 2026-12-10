@@ -16,5 +16,6 @@ crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
 glassbox-core.workspace = true
+glassbox-agents.workspace = true
 uniffi.workspace = true
 thiserror.workspace = true

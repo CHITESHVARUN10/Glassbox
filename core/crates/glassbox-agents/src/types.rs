@@ -1,0 +1,296 @@
+//! Provider-agnostic types shared by the hub, the providers and the FFI layer.
+
+use serde::{Deserialize, Serialize};
+
+/// A supported coding agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Codex,
+    ClaudeCode,
+    Antigravity,
+}
+
+impl Provider {
+    pub const ALL: [Provider; 3] = [Provider::Codex, Provider::ClaudeCode, Provider::Antigravity];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Codex => "codex",
+            Provider::ClaudeCode => "claude_code",
+            Provider::Antigravity => "antigravity",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.as_str() == value)
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Provider::Codex => "Codex",
+            Provider::ClaudeCode => "Claude Code",
+            Provider::Antigravity => "Antigravity",
+        }
+    }
+
+    /// The CLI executable name.
+    pub fn binary(self) -> &'static str {
+        match self {
+            Provider::Codex => "codex",
+            Provider::ClaudeCode => "claude",
+            Provider::Antigravity => "agy",
+        }
+    }
+}
+
+/// How much the agent may do without asking. Mapped onto each provider's native settings and
+/// enforced again by the hub on every permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    /// Read-only: file edits and commands are refused.
+    Explain,
+    /// Edits and commands need the user's approval.
+    Ask,
+    /// Edits inside the project are automatic; commands need approval.
+    AutoEdit,
+    /// Everything is automatic.
+    FullAccess,
+}
+
+impl PermissionLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PermissionLevel::Explain => "explain",
+            PermissionLevel::Ask => "ask",
+            PermissionLevel::AutoEdit => "auto_edit",
+            PermissionLevel::FullAccess => "full_access",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<PermissionLevel> {
+        [Self::Explain, Self::Ask, Self::AutoEdit, Self::FullAccess]
+            .into_iter()
+            .find(|l| l.as_str() == value)
+    }
+}
+
+/// What kind of action a tool call performs. Drives icons and permission policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Search,
+    Edit,
+    Delete,
+    Move,
+    Execute,
+    Fetch,
+    Think,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeKind {
+    Add,
+    Delete,
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub kind: FileChangeKind,
+    /// Unified diff, when the provider supplies one.
+    pub diff: String,
+}
+
+/// Code the user had selected when asking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionContext {
+    /// Project-relative path.
+    pub path: String,
+    /// 1-based, inclusive.
+    pub start_line: u32,
+    /// 1-based, inclusive.
+    pub end_line: u32,
+    pub text: String,
+}
+
+/// The payload of a transcript entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ItemContent {
+    UserMessage {
+        text: String,
+        selection: Option<SelectionContext>,
+    },
+    AgentMessage {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    ToolCall {
+        tool: ToolKind,
+        title: String,
+        detail: Option<String>,
+        output: Option<String>,
+    },
+    FileChanges {
+        changes: Vec<FileChange>,
+    },
+    Error {
+        message: String,
+    },
+    Notice {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    InProgress,
+    Completed,
+    Failed,
+    Declined,
+}
+
+/// One entry in a thread's transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptItem {
+    pub id: String,
+    pub content: ItemContent,
+    pub status: ItemStatus,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// A request for the user to approve an action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionRequest {
+    pub id: String,
+    pub thread_id: String,
+    pub tool: ToolKind,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionDecision {
+    AllowOnce,
+    /// Allow this kind of action for the rest of the session.
+    AllowForSession,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    Interrupted,
+    Failed { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadActivity {
+    /// No process running, or waiting for input.
+    Idle,
+    /// Launching / resuming the agent.
+    Starting,
+    /// A turn is in progress.
+    Running,
+}
+
+/// One usage-limit window, e.g. Codex/Claude "5-hour" or "weekly".
+#[derive(Debug, Clone, PartialEq)]
+pub struct RateLimitWindow {
+    pub label: String,
+    /// 0–100.
+    pub used_percent: f64,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+/// Detected state of a provider's CLI on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderStatus {
+    pub provider: Provider,
+    pub installed: bool,
+    /// Installed and new enough for Glassbox to drive.
+    pub ready: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    /// Why it isn't ready, or other guidance.
+    pub note: Option<String>,
+}
+
+/// A conversation with one provider about one project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentThread {
+    pub id: String,
+    pub project_id: String,
+    pub provider: Provider,
+    pub title: String,
+    pub permission_level: PermissionLevel,
+    pub model: Option<String>,
+    pub resume_cursor: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Everything the UI needs to know, as one ordered stream.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    ThreadChanged {
+        thread: AgentThread,
+    },
+    ActivityChanged {
+        thread_id: String,
+        activity: ThreadActivity,
+    },
+    ItemUpserted {
+        thread_id: String,
+        item: TranscriptItem,
+    },
+    /// Text appended to a streaming agent message or reasoning item (already included in the
+    /// next `ItemUpserted` for that item).
+    ItemDelta {
+        thread_id: String,
+        item_id: String,
+        delta: String,
+    },
+    PermissionRequested {
+        request: PermissionRequest,
+    },
+    PermissionResolved {
+        thread_id: String,
+        request_id: String,
+    },
+    TurnCompleted {
+        thread_id: String,
+        outcome: TurnOutcome,
+    },
+    ContextUsage {
+        thread_id: String,
+        used_tokens: u64,
+        window_tokens: Option<u64>,
+    },
+    RateLimits {
+        provider: Provider,
+        windows: Vec<RateLimitWindow>,
+    },
+}
+
+pub(crate) fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+pub(crate) fn now_secs() -> i64 {
+    now_millis() / 1000
+}

@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class AppModel {
     let core: CoreService
+    let agents: AgentCenter
 
     private(set) var recentProjects: [ProjectRecord] = []
     private(set) var workspace: WorkspaceModel?
@@ -19,21 +20,27 @@ final class AppModel {
     init() {
         let dataDir = URL.applicationSupportDirectory
             .appending(path: "Glassbox", directoryHint: .isDirectory)
+        var startupError: String?
+        let core: CoreService
         do {
             core = CoreService(engine: try GlassboxEngine(dataDir: dataDir.path(percentEncoded: false)))
         } catch {
             // Fall back to an in-memory store so the app stays usable; recents won't persist.
             // swiftlint:disable:next force_try
             core = CoreService(engine: try! GlassboxEngine.inMemory())
-            errorMessage = "Couldn't open Glassbox's data folder, so recent projects won't be saved. \(error.userMessage)"
+            startupError = "Couldn't open Glassbox's data folder, so recent projects won't be saved. \(error.userMessage)"
         }
+        self.core = core
+        agents = AgentCenter(core: core)
+        errorMessage = startupError
         Task {
             await refreshRecents()
             await handleLaunchArguments()
         }
     }
 
-    /// `--open <folder> [--file <relative path>]` opens a project (and file) at launch.
+    /// `--open <folder> [--file <relative path>] [--ask <question> [--provider <id>]]` opens a
+    /// project (and file, and starts a chat) at launch.
     /// Handy for development: `open Glassbox.app --args --open ~/code/app --file src/main.rs`.
     private func handleLaunchArguments() async {
         let arguments = ProcessInfo.processInfo.arguments
@@ -46,11 +53,19 @@ final class AppModel {
         if let file = value(after: "--file") {
             await workspace?.openFile(at: file)
         }
+        // `--ask "<question>" [--provider claude_code|codex|antigravity]` starts a chat.
+        if let question = value(after: "--ask"), let workspace {
+            if let provider = value(after: "--provider").flatMap(AgentProvider.init(storageKey:)) {
+                workspace.assistant.startDraftThread(provider: provider)
+            }
+            await workspace.assistant.send(text: question, selection: nil)
+        }
     }
 
     /// For previews and tests.
     init(core: CoreService) {
         self.core = core
+        agents = AgentCenter(core: core)
     }
 
     // MARK: Recents
@@ -99,7 +114,7 @@ final class AppModel {
     }
 
     private func show(_ project: ProjectRecord) {
-        workspace = WorkspaceModel(project: project, core: core)
+        workspace = WorkspaceModel(project: project, core: core, agents: agents)
         Task { await refreshRecents() }
     }
 

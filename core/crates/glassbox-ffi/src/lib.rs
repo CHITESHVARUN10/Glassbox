@@ -3,8 +3,12 @@
 //! This crate is a thin translation layer: it owns no logic. Every type here mirrors a
 //! `glassbox-core` type, so the core stays free of FFI concerns.
 
+mod agents;
+
 use std::sync::Arc;
 
+pub use agents::*;
+use glassbox_agents::{AgentError, AgentHub};
 use glassbox_core::{CoreError, Engine, fs, highlight, language::Language, store::Project};
 
 uniffi::setup_scaffolding!();
@@ -33,7 +37,23 @@ pub enum GlassboxError {
     #[error("{message}")]
     BinaryFile { message: String },
     #[error("{message}")]
+    Agent { message: String },
+    #[error("{message}")]
     Internal { message: String },
+}
+
+impl From<AgentError> for GlassboxError {
+    fn from(error: AgentError) -> Self {
+        match error {
+            AgentError::Core(core) => core.into(),
+            AgentError::UnknownThread(_) => Self::NotFound {
+                message: error.to_string(),
+            },
+            other => Self::Agent {
+                message: other.to_string(),
+            },
+        }
+    }
 }
 
 impl From<CoreError> for GlassboxError {
@@ -321,6 +341,14 @@ pub fn repository_folder_name(url: String) -> Option<String> {
 #[derive(uniffi::Object)]
 pub struct GlassboxEngine {
     inner: Engine,
+    agents: AgentHub,
+}
+
+impl GlassboxEngine {
+    fn with(inner: Engine) -> FfiResult<Arc<Self>> {
+        let agents = AgentHub::new(inner.shared_store())?;
+        Ok(Arc::new(Self { inner, agents }))
+    }
 }
 
 #[uniffi::export]
@@ -328,17 +356,13 @@ impl GlassboxEngine {
     /// Open the engine with its data directory (created if missing).
     #[uniffi::constructor]
     pub fn new(data_dir: String) -> FfiResult<Arc<Self>> {
-        Ok(Arc::new(Self {
-            inner: Engine::open(data_dir)?,
-        }))
+        Self::with(Engine::open(data_dir)?)
     }
 
     /// An engine with an in-memory database, for SwiftUI previews and tests.
     #[uniffi::constructor]
     pub fn in_memory() -> FfiResult<Arc<Self>> {
-        Ok(Arc::new(Self {
-            inner: Engine::in_memory()?,
-        }))
+        Self::with(Engine::in_memory()?)
     }
 
     pub fn recent_projects(&self, limit: u32) -> FfiResult<Vec<ProjectRecord>> {
@@ -387,5 +411,98 @@ impl GlassboxEngine {
         text: String,
     ) -> FfiResult<()> {
         Ok(self.inner.write_file(&project_id, &relative_path, &text)?)
+    }
+
+    // ---- Agents -----------------------------------------------------------------------
+
+    /// Receive agent events. Replaces any previous listener.
+    pub fn set_agent_listener(&self, listener: Arc<dyn AgentEventListener>) {
+        self.agents
+            .set_sink(Arc::new(agents::ListenerSink(listener)));
+    }
+
+    /// Detect installed agent CLIs. Blocking (runs `--version`; the first call also reads the
+    /// login shell's PATH).
+    pub fn agent_providers(&self) -> Vec<ProviderStatus> {
+        self.agents
+            .providers()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    pub fn agent_threads(&self, project_id: String) -> FfiResult<Vec<AgentThread>> {
+        Ok(self
+            .agents
+            .threads(&project_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn create_agent_thread(
+        &self,
+        project_id: String,
+        provider: AgentProvider,
+        permission_level: PermissionLevel,
+    ) -> FfiResult<AgentThread> {
+        Ok(self
+            .agents
+            .create_thread(&project_id, provider.into(), permission_level.into())?
+            .into())
+    }
+
+    pub fn agent_thread_items(&self, thread_id: String) -> FfiResult<Vec<TranscriptItem>> {
+        Ok(self
+            .agents
+            .items(&thread_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Returns immediately; the reply streams through the listener.
+    pub fn send_agent_message(
+        &self,
+        thread_id: String,
+        text: String,
+        selection: Option<SelectionContext>,
+    ) -> FfiResult<()> {
+        Ok(self
+            .agents
+            .send_message(&thread_id, &text, selection.map(Into::into))?)
+    }
+
+    pub fn interrupt_agent(&self, thread_id: String) {
+        self.agents.interrupt(&thread_id);
+    }
+
+    pub fn compact_agent_thread(&self, thread_id: String) -> FfiResult<()> {
+        Ok(self.agents.compact(&thread_id)?)
+    }
+
+    pub fn respond_to_permission(&self, request_id: String, decision: PermissionDecision) {
+        self.agents.respond_permission(&request_id, decision.into());
+    }
+
+    pub fn set_agent_permission_level(
+        &self,
+        thread_id: String,
+        level: PermissionLevel,
+    ) -> FfiResult<()> {
+        Ok(self.agents.set_permission_level(&thread_id, level.into())?)
+    }
+
+    pub fn rename_agent_thread(&self, thread_id: String, title: String) -> FfiResult<()> {
+        Ok(self.agents.rename_thread(&thread_id, &title)?)
+    }
+
+    pub fn delete_agent_thread(&self, thread_id: String) -> FfiResult<()> {
+        Ok(self.agents.delete_thread(&thread_id)?)
+    }
+
+    /// Stop all agent processes (call on app quit).
+    pub fn shutdown_agents(&self) {
+        self.agents.shutdown();
     }
 }
