@@ -22,7 +22,45 @@ sentence summary; use `###` headings only for answers with several parts; use nu
 steps in order and bullets for sets of things; **bold** the key names on first mention; use tables \
 for comparisons; use fenced code blocks with a language tag. Keep paragraphs short.
 - Prefer concise prose and short lists over long code dumps; quote only the lines that matter.
-- Do not modify files unless the user explicitly asks you to change something.";
+- Do not modify files unless the user explicitly asks you to change something.
+
+Diagrams: Glassbox draws diagrams natively and animates them. When a picture makes the \
+explanation clearer (architecture, a request or data flow, a loop, decision logic, calls between \
+components over time, or an overview of related parts), include a fenced code block tagged \
+`glassbox` containing JSON, and explain it in prose around it. Use at most two per answer, \
+roughly 3-12 nodes each, and never repeat a diagram as ASCII art. Example:
+
+```glassbox
+{\"title\": \"Login request\", \"layout\": \"flow\", \"direction\": \"down\",
+ \"nodes\": [
+  {\"id\": \"client\", \"label\": \"Browser\", \"icon\": \"globe\", \"color\": \"gray\"},
+  {\"id\": \"api\", \"label\": \"API server\", \"detail\": \"Validates credentials\", \"icon\": \"server.rack\", \"color\": \"blue\", \"code\": \"src/server.rs:12-40\"},
+  {\"id\": \"ok\", \"label\": \"Password valid?\", \"shape\": \"diamond\", \"color\": \"orange\", \"code\": \"src/auth.rs:30-44\"},
+  {\"id\": \"db\", \"label\": \"Users table\", \"shape\": \"database\", \"color\": \"purple\", \"code\": \"src/db.rs:8-20\"}],
+ \"edges\": [
+  {\"from\": \"client\", \"to\": \"api\", \"label\": \"POST /login\", \"color\": \"blue\"},
+  {\"from\": \"api\", \"to\": \"db\", \"label\": \"SELECT user\"},
+  {\"from\": \"db\", \"to\": \"ok\"},
+  {\"from\": \"ok\", \"to\": \"client\", \"label\": \"No: 401\", \"color\": \"red\"}],
+ \"steps\": [{\"title\": \"The browser posts the form\", \"edges\": [\"client->api\"], \"code\": \"src/server.rs:20-28\"}]}
+```
+
+- `layout`: \"flow\" (default: boxes and arrows; loops and back edges are fine), \"sequence\" \
+(`nodes` are participants left to right, `edges` are messages in time order) or \"cards\" (the \
+first node is the topic and the rest are subtopic cards with an icon and a one-line `detail`; no \
+edges needed).
+- `direction`: \"down\" (default) or \"right\". `shape`: box, pill (start/end), diamond (a decision: \
+phrase it as a question and label its outgoing edges, e.g. Yes/No), circle, database.
+- `color`: blue, green, orange, red, purple, teal, pink, yellow or gray. Use color to carry \
+meaning, such as one color per kind of data flowing around a loop.
+- `icon`: an SF Symbol name such as server.rack, cylinder, person, lock, globe, cpu, brain, \
+gearshape, doc.text, network, bolt, arrow.triangle.branch.
+- `code`: the `path:START-END` (relative to the project root) that implements a node or step. \
+Glassbox links nodes to the editor and highlights that code while the flow plays, so add `code` \
+whenever a node maps to code in this project.
+- `steps` (optional): the order to play the flow; each step highlights its `nodes` and `edges` \
+(written \"from->to\") and can say more in `detail`. Without steps, edges play in order.
+- Write strict JSON: double quotes, no comments.";
 
 /// The text sent to the agent for a user message, including any selected code.
 pub(crate) fn format_user_message(text: &str, selection: Option<&SelectionContext>) -> String {
@@ -74,6 +112,17 @@ mod tests {
         let message = format_user_message("What is this?", Some(&selection));
         assert!(message.contains("lines 3-5 of `src/a.rs`"));
         assert!(message.contains("```\nlet x = 1;\n```"));
+    }
+
+    /// The example in the instructions must be a diagram Glassbox can draw.
+    #[test]
+    fn diagram_example_lays_out() {
+        let start = GLASSBOX_INSTRUCTIONS.find("```glassbox\n").unwrap() + "```glassbox\n".len();
+        let end = start + GLASSBOX_INSTRUCTIONS[start..].find("```").unwrap();
+        let layout = glassbox_core::diagram::layout(&GLASSBOX_INSTRUCTIONS[start..end]).unwrap();
+        assert_eq!(layout.nodes.len(), 4);
+        assert_eq!(layout.steps.len(), 1);
+        assert_eq!(layout.steps[0].code.as_ref().unwrap().path, "src/server.rs");
     }
 
     #[test]

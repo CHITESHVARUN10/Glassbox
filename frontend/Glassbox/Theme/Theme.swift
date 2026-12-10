@@ -24,6 +24,11 @@ struct Theme: Identifiable, Hashable {
     let selection: NSColor
     let caret: NSColor
     let syntax: [HighlightKind: NSColor]
+    /// Contrast this copy was adjusted to (1 = as designed). Part of `renderKey`.
+    var contrast: Double = 1
+
+    /// Changes whenever anything drawn from this theme changes (id alone doesn't cover contrast).
+    var renderKey: String { "\(id)@\(contrast)" }
 
     func color(for kind: HighlightKind) -> NSColor {
         syntax[kind] ?? text
@@ -33,7 +38,7 @@ struct Theme: Identifiable, Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-private extension NSColor {
+extension NSColor {
     convenience init(hex: UInt32, alpha: CGFloat = 1) {
         self.init(
             srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
@@ -44,22 +49,10 @@ private extension NSColor {
     }
 }
 
-private extension Color {
-    init(hex: UInt32, opacity: Double = 1) {
-        self.init(nsColor: NSColor(hex: hex, alpha: opacity))
-    }
-}
 
 extension Theme {
-    static let all: [Theme] = [.midnight, .obsidian, .graphite, .aurora, .ember, .daylight, .frost]
-    static let dark: [Theme] = all.filter(\.isDark)
-    static let light: [Theme] = all.filter { !$0.isDark }
     static let `default` = Theme.midnight
     static let defaultLight = Theme.daylight
-
-    static func with(id: String) -> Theme {
-        all.first { $0.id == id } ?? .default
-    }
 
     /// Default: deep ink with a cool lens-blue accent and violet/cyan glows.
     static let midnight = Theme(

@@ -5,6 +5,7 @@ import SwiftUI
 /// list (⌘1…⌘9, arrows + Return) and the reasoning level for the current model.
 struct ModelPicker: View {
     let model: AssistantModel
+    @Environment(ThemeStore.self) private var themeStore
     @State private var isPresented = false
 
     var body: some View {
@@ -18,8 +19,12 @@ struct ModelPicker: View {
                 Text(model.activeModel?.shortName ?? model.activeModelID ?? model.activeProvider.displayName)
                     .foregroundStyle(.primary)
                 if let effort = model.activeEffort {
-                    Text(ReasoningEffort.title(effort))
-                        .foregroundStyle(.secondary)
+                    if themeStore.effortDisplay == .bars {
+                        EffortBars(effort: effort, levels: model.activeModel?.efforts ?? [])
+                    } else {
+                        Text(ReasoningEffort.title(effort))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .lineLimit(1)
@@ -484,5 +489,28 @@ private struct ReasoningColumn: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Reasoning effort as signal bars: one bar per level the model offers, filled up to the current one.
+struct EffortBars: View {
+    let effort: String
+    let levels: [String]
+
+    private static let order = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+
+    var body: some View {
+        let scale = levels.isEmpty ? Array(Self.order[1...4]) : levels
+        let level = (scale.firstIndex(of: effort) ?? Self.order.firstIndex(of: effort).map { min($0, scale.count - 1) } ?? 0) + 1
+        HStack(alignment: .bottom, spacing: 1.5) {
+            ForEach(0..<scale.count, id: \.self) { index in
+                Capsule()
+                    .fill(index < level ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
+                    .frame(width: 3, height: 5 + CGFloat(index) * 8 / CGFloat(max(scale.count - 1, 1)))
+            }
+        }
+        .frame(height: 13, alignment: .bottom)
+        .help("Reasoning: \(ReasoningEffort.title(effort))")
+        .accessibilityLabel("Reasoning \(ReasoningEffort.title(effort))")
     }
 }

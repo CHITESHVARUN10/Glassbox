@@ -57,6 +57,12 @@ struct WorkspaceView: View {
             Task { await model.reveal(path: reference.path, lines: reference.lines) }
             return .handled
         })
+        .environment(\.openDiagram, DiagramOpener { layout, source in
+            withAnimation(.snappy) { model.diagram = DiagramPresentation(layout: layout, source: source) }
+        })
+        .environment(\.editorFocus, model.activeDocument.map {
+            EditorFocus(path: $0.relativePath, line: $0.cursor.line)
+        })
         .task { await model.fileTree.loadRoot() }
         .onChange(of: treeSelection) { _, newValue in
             guard let path = newValue, !isDirectory(path) else { return }
@@ -110,6 +116,20 @@ private struct EditorArea: View {
     let model: WorkspaceModel
 
     var body: some View {
+        if let diagram = model.diagram {
+            VSplitView {
+                DiagramPanel(presentation: diagram, workspace: model)
+                    .id(diagram.id)
+                    .frame(minHeight: 220, idealHeight: 420)
+                editor
+                    .frame(minHeight: 140)
+            }
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
         VStack(spacing: 0) {
             if !model.documents.isEmpty {
                 HStack(spacing: 0) {
@@ -136,8 +156,9 @@ private struct EditorArea: View {
                         CodeEditorView(
                             document: document,
                             theme: themeStore.theme,
-                            fontSize: themeStore.editorFontSize,
+                            font: themeStore.codeFont(size: themeStore.editorFontSize),
                             showsLineNumbers: themeStore.showsLineNumbers,
+                            wrapsLines: themeStore.wrapsLines,
                             revealRequest: document.revealRequest,
                             contentRevision: document.contentRevision
                         )

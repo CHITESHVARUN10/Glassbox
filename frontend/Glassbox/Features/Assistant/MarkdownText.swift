@@ -11,6 +11,22 @@ struct MarkdownText: View {
 
     var body: some View {
         Markdown(ChatMarkdown.linkingFileReferences(in: text))
+            .markdownTextStyle(\.text) {
+                FontFamily(.system(themeStore.chatFont.design))
+                FontSize(themeStore.chatFontSize)
+            }
+            .markdownTextStyle(\.link) {
+                ForegroundColor(themeStore.theme.accent)
+            }
+            .markdownTextStyle(\.code) {
+                if themeStore.codeFontName.isEmpty {
+                    FontFamilyVariant(.monospaced)
+                } else {
+                    FontFamily(.custom(themeStore.codeFontName))
+                }
+                FontSize(.em(0.88))
+                BackgroundColor(Color.primary.opacity(0.09))
+            }
             .markdownTheme(.glassboxChat)
             .markdownCodeSyntaxHighlighter(GlassboxCodeHighlighter(theme: themeStore.theme))
             .textSelection(.enabled)
@@ -259,8 +275,14 @@ extension MarkdownUI.Theme {
             .markdownMargin(top: 0, bottom: 10)
         }
         .codeBlock { configuration in
-            ChatCodeBlock(configuration: configuration)
-                .markdownMargin(top: 2, bottom: 12)
+            Group {
+                if DiagramFence.isDiagram(configuration.language) {
+                    DiagramBlock(source: configuration.content)
+                } else {
+                    ChatCodeBlock(configuration: configuration)
+                }
+            }
+            .markdownMargin(top: 2, bottom: 12)
         }
         .table { configuration in
             ScrollView(.horizontal) {
@@ -300,14 +322,21 @@ extension MarkdownUI.Theme {
             BackgroundColor(Color.primary.opacity(0.09))
         }
         .codeBlock { configuration in
-            ChatCodeBlock(configuration: configuration)
-                .markdownMargin(top: 0, bottom: 16)
+            Group {
+                if DiagramFence.isDiagram(configuration.language) {
+                    DiagramBlock(source: configuration.content)
+                } else {
+                    ChatCodeBlock(configuration: configuration)
+                }
+            }
+            .markdownMargin(top: 0, bottom: 16)
         }
 }
 
 /// Fenced code with a language label and copy button.
 private struct ChatCodeBlock: View {
     let configuration: CodeBlockConfiguration
+    @Environment(ThemeStore.self) private var themeStore
     @State private var copied = false
 
     var body: some View {
@@ -340,7 +369,11 @@ private struct ChatCodeBlock: View {
                 configuration.label
                     .relativeLineSpacing(.em(0.2))
                     .markdownTextStyle {
-                        FontFamilyVariant(.monospaced)
+                        if themeStore.codeFontName.isEmpty {
+                            FontFamilyVariant(.monospaced)
+                        } else {
+                            FontFamily(.custom(themeStore.codeFontName))
+                        }
                         FontSize(.em(0.86))
                     }
                     .padding(10)

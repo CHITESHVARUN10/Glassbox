@@ -9,8 +9,9 @@ import SwiftUI
 struct CodeEditorView: NSViewRepresentable {
     let document: EditorDocument
     let theme: Theme
-    let fontSize: Double
+    let font: NSFont
     let showsLineNumbers: Bool
+    var wrapsLines = false
     /// Passed in (rather than read from `document`) so SwiftUI re-runs `updateNSView`.
     var revealRequest: RevealRequest?
     var contentRevision = 0
@@ -41,7 +42,8 @@ struct CodeEditorView: NSViewRepresentable {
         coordinator.ruler = ruler
         textView.delegate = coordinator
 
-        coordinator.apply(theme: theme, fontSize: fontSize)
+        coordinator.apply(theme: theme, font: font)
+        coordinator.setWrapsLines(wrapsLines)
         coordinator.loadDocumentText()
         if let revealRequest {
             DispatchQueue.main.async { coordinator.reveal(revealRequest) }
@@ -52,7 +54,8 @@ struct CodeEditorView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         scrollView.rulersVisible = showsLineNumbers
         let coordinator = context.coordinator
-        coordinator.apply(theme: theme, fontSize: fontSize)
+        coordinator.apply(theme: theme, font: font)
+        coordinator.setWrapsLines(wrapsLines)
         coordinator.syncContent(revision: contentRevision)
         if let revealRequest {
             coordinator.reveal(revealRequest)
@@ -102,8 +105,9 @@ struct CodeEditorView: NSViewRepresentable {
 
         private var lineIndex = LineIndex()
         private var theme: Theme?
-        private var fontSize: Double = 0
         private var font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        private var hasAppliedFont = false
+        private var wrapsLines = false
         private var spans: [HighlightSpan] = []
         private var revision = 0
         private var highlightTask: Task<Void, Never>?
@@ -192,14 +196,40 @@ struct CodeEditorView: NSViewRepresentable {
 
         // MARK: Appearance
 
-        func apply(theme newTheme: Theme, fontSize newSize: Double) {
+        /// Soft wrap at the view's width, or one line per line with horizontal scrolling.
+        func setWrapsLines(_ wraps: Bool) {
+            guard wraps != wrapsLines || !hasAppliedWrap, let textView, let container = textView.textContainer,
+                  let scrollView = textView.enclosingScrollView else { return }
+            wrapsLines = wraps
+            hasAppliedWrap = true
+            if wraps {
+                scrollView.hasHorizontalScroller = false
+                textView.isHorizontallyResizable = false
+                textView.setFrameSize(NSSize(width: scrollView.contentSize.width, height: textView.frame.height))
+                container.containerSize = NSSize(width: scrollView.contentSize.width, height: .greatestFiniteMagnitude)
+                container.widthTracksTextView = true
+            } else {
+                container.widthTracksTextView = false
+                container.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+                textView.isHorizontallyResizable = true
+                scrollView.hasHorizontalScroller = true
+            }
+            textView.needsLayout = true
+            textView.needsDisplay = true
+        }
+
+        private var hasAppliedWrap = false
+
+
+        func apply(theme newTheme: Theme, font newFont: NSFont) {
             guard let textView else { return }
-            let themeChanged = theme?.id != newTheme.id
-            let fontChanged = fontSize != newSize
+            let themeChanged = theme?.renderKey != newTheme.renderKey
+            let fontChanged = !hasAppliedFont || font != newFont
             guard themeChanged || fontChanged else { return }
             theme = newTheme
-            fontSize = newSize
-            font = .monospacedSystemFont(ofSize: newSize, weight: .regular)
+            font = newFont
+            hasAppliedFont = true
+            let newSize = newFont.pointSize
 
             let paragraph = NSMutableParagraphStyle()
             let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width

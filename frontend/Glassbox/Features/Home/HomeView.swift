@@ -84,7 +84,7 @@ struct HomeView: View {
                             .contentShape(.capsule)
                     }
                     .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassSurface(in: .capsule, interactive: true)
                     .help("Clone a git repository (⇧⌘O)")
                 }
                 .controlSize(.large)

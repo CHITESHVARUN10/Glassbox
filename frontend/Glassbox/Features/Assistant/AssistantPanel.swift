@@ -288,7 +288,7 @@ private struct AssistantEmptyState: View {
                                 .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
+                        .glassSurface(in: .rect(cornerRadius: 12), interactive: true)
                         .disabled(model.center.status(of: model.activeProvider)?.ready == false)
                     }
                 }
@@ -336,7 +336,7 @@ private struct Composer: View {
             .padding(.horizontal, 12)
             .padding(.top, 12)
             .padding(.bottom, 8)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .glassSurface(in: .rect(cornerRadius: 18))
             .onTapGesture { isFocused = true }
         }
         .padding(12)

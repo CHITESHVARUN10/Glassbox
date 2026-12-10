@@ -7,8 +7,10 @@
 //! - [`fs`]: sandboxed, gitignore-aware file system access within a project root
 //! - [`language`]: language detection
 //! - [`highlight`]: tree-sitter based syntax highlighting (UTF-16 offsets for AppKit)
+//! - [`diagram`]: the diagram scene format and its layout
 //! - [`store`]: SQLite persistence (recent projects, later threads and sessions)
 
+pub mod diagram;
 pub mod engine;
 pub mod error;
 pub mod fs;

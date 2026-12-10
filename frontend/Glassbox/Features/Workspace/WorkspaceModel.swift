@@ -13,6 +13,8 @@ final class WorkspaceModel {
     private(set) var documents: [EditorDocument] = []
     var activeDocumentID: String?
     var showsAssistant = true
+    /// The diagram open in the explain canvas above the editor.
+    var diagram: DiagramPresentation?
     /// Document waiting for a save / discard decision before closing.
     var documentPendingClose: EditorDocument?
     var errorMessage: String?

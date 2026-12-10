@@ -28,6 +28,7 @@ struct GlassboxApp: App {
             SettingsView()
                 .environment(themeStore)
         }
+        .defaultSize(width: 820, height: 880)
     }
 }
 

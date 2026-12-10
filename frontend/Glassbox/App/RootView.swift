@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(ThemeStore.self) private var themeStore
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var appModel = appModel
@@ -27,6 +28,13 @@ struct RootView: View {
             }
         }
         .fileDialogConfirmationLabel("Open")
+        .task {
+            // Development: `--settings` opens the Settings window at launch (for screenshots).
+            if ProcessInfo.processInfo.arguments.contains("--settings") {
+                try? await Task.sleep(for: .seconds(1))
+                openSettings()
+            }
+        }
         .sheet(isPresented: $appModel.isShowingCloneSheet) {
             CloneRepositorySheet()
         }

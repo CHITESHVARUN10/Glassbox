@@ -54,6 +54,12 @@ final class AppModel {
             await workspace?.openFile(at: file)
             // `--preview` shows a Markdown file rendered.
             if arguments.contains("--preview") { workspace?.activeDocument?.showsPreview = true }
+            // `--canvas [--play]` opens the file's first ```glassbox diagram in the canvas.
+            if arguments.contains("--canvas"), let text = workspace?.activeDocument?.text,
+               let source = DiagramFence.firstDiagram(in: text),
+               case .ready(let layout) = DiagramCache.outcome(for: source) {
+                workspace?.diagram = DiagramPresentation(layout: layout, source: source, autoplay: arguments.contains("--play"))
+            }
         }
         // `--ask "<question>" [--provider claude_code|codex|antigravity] [--model id] [--effort e]`
         // starts a chat. Use cheap models when testing, e.g. `--model haiku`.

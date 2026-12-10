@@ -4,10 +4,12 @@
 //! `glassbox-core` type, so the core stays free of FFI concerns.
 
 mod agents;
+mod diagram;
 
 use std::sync::Arc;
 
 pub use agents::*;
+pub use diagram::*;
 use glassbox_agents::{AgentError, AgentHub};
 use glassbox_core::{CoreError, Engine, fs, highlight, language::Language, store::Project};
 

@@ -4,7 +4,7 @@
 > system works: animated architecture and request-flow diagrams, linked both ways to the exact
 > lines of code responsible, driven by the coding agents you already use.
 
-Status: milestones 1–2 done, milestone 3 (visuals) next. License: **Apache-2.0**.
+Status: milestones 1–3 done, milestone 4 (polish) next. License: **Apache-2.0**.
 
 ---
 
@@ -94,8 +94,11 @@ Rule: for each provider, use the **richest officially supported** integration; o
   - `highlight_code(file, range, label, color)`: highlight lines in the editor
   - `get_selection()` / `get_open_files()`: what the user is looking at
 - **Scene format:** structured JSON (nodes, groups, edges, animated steps, `file:line` anchors)
-  that *our* renderer (a WKWebView canvas) draws. That keeps diagrams consistent, on-theme, safe
-  to render and saveable.
+  that *our* renderer draws. That keeps diagrams consistent, on-theme, safe to render and
+  saveable. *As built (milestone 3):* agents write it as a ```` ```glassbox ```` fenced block in
+  their answer, so it works with every provider and is saved with the transcript; the Rust core
+  parses it leniently and computes the layout (layered flow with side-lane loops, sequence, cards);
+  SwiftUI draws and animates it natively rather than in a WKWebView.
   A sandboxed freeform-HTML mode is the fallback for unusual visuals.
 - Diagrams are saved per project/thread and can be replayed later.
 
@@ -138,9 +141,13 @@ Rust core (static lib / xcframework)
 2. ✅ **Agents:** Codex (app-server), Claude Code (headless CLI, stream-json), agy (ACP); chat with
    streaming, tool-call and diff display, threads, resume cursors, permission levels, usage limits,
    context meter, compaction, selection-aware questions. Edit checkpoints moved to milestone 4.
-3. **Visuals:** MCP server, scene format, animated canvas, two-way diagram ↔ code linking.
-4. **Polish:** edit checkpoints + one-click revert, command allowlists, run/output panel, themes,
-   DMG packaging, auto-update (Sparkle).
+3. ✅ **Visuals:** scene format (```` ```glassbox ```` blocks in answers, laid out in Rust), native
+   animated diagrams (flow, sequence, cards) inline in chat, the explain canvas above the editor
+   with step playback that highlights code, and two-way diagram ↔ code linking. Theme families,
+   custom themes and typography settings landed here too. The MCP server moved to milestone 4.
+4. **Polish:** edit checkpoints + one-click revert, command allowlists, run/output panel, the
+   Glassbox MCP server (`highlight_code`, `get_selection`, diagram validation feedback), DMG
+   packaging, auto-update (Sparkle).
 5. **Later:** OpenCode, git commit comparison, importing terminal sessions, domain animation
    templates (networking, crypto, DB queries, …).
 

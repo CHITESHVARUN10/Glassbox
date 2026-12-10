@@ -27,13 +27,13 @@ struct GlassBackdrop: View {
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.4), value: theme.id)
+        .animation(.easeInOut(duration: 0.4), value: theme.renderKey)
     }
 }
 
 extension View {
     /// A rounded Liquid Glass panel.
     func glassPanel(cornerRadius: CGFloat = 20) -> some View {
-        glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        glassSurface(in: .rect(cornerRadius: cornerRadius))
     }
 }
