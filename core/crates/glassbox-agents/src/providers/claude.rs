@@ -24,12 +24,91 @@ use crate::{
     AgentError, Result,
     prompt::GLASSBOX_INSTRUCTIONS,
     types::{
-        ItemContent, ItemStatus, PermissionDecision, PermissionLevel, RateLimitWindow, ToolKind,
-        TranscriptItem, TurnOutcome, now_millis,
+        ItemContent, ItemStatus, ModelInfo, PermissionDecision, PermissionLevel, RateLimitWindow,
+        ToolKind, TranscriptItem, TurnOutcome, now_millis,
     },
 };
 
 type SharedStdin = Arc<tokio::sync::Mutex<ChildStdin>>;
+
+/// Models from the CLI's `initialize` control response (no prompt is sent, so this uses no
+/// quota).
+pub(crate) async fn list_models(config: &SessionConfig) -> Result<Vec<ModelInfo>> {
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]
+    .map(str::to_owned);
+    let mut spawned = spawn_child(config, &args)?;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let request = json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "initialize" },
+    });
+    spawned
+        .stdin
+        .write_all(format!("{request}\n").as_bytes())
+        .await?;
+    spawned.stdin.flush().await?;
+    let mut lines = BufReader::new(spawned.stdout).lines();
+    let mut models = None;
+    while let Some(line) = lines.next_line().await? {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if message["type"] == "control_response"
+            && message["response"]["request_id"] == request_id.as_str()
+        {
+            models = Some(parse_models(&message["response"]["response"]["models"]));
+            break;
+        }
+    }
+    let _ = spawned.child.kill().await;
+    models.ok_or_else(|| {
+        AgentError::Protocol(
+            spawned
+                .stderr
+                .summary()
+                .unwrap_or_else(|| "Claude Code didn't list its models".into()),
+        )
+    })
+}
+
+fn parse_models(models: &Value) -> Vec<ModelInfo> {
+    let list = models.as_array().map(Vec::as_slice).unwrap_or_default();
+    // The `default` entry is an alias; mark the model it resolves to instead.
+    let default_resolved = list
+        .iter()
+        .find(|m| m["value"] == "default")
+        .and_then(|m| m["resolvedModel"].as_str());
+    list.iter()
+        .filter(|m| m["value"] != "default")
+        .filter_map(|m| {
+            let id = m["value"].as_str()?.to_owned();
+            let resolved = m["resolvedModel"].as_str().map(str::to_owned);
+            Some(ModelInfo {
+                display_name: m["displayName"].as_str().unwrap_or(&id).to_owned(),
+                description: m["description"].as_str().map(str::to_owned),
+                efforts: m["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.as_str().map(str::to_owned))
+                    .collect(),
+                default_effort: None,
+                is_default: default_resolved.is_some() && resolved.as_deref() == default_resolved,
+                is_secondary: m["overflow"].as_bool().unwrap_or(false),
+                resolved_id: resolved,
+                id,
+            })
+        })
+        .collect()
+}
 
 #[derive(Default)]
 struct State {
@@ -84,6 +163,9 @@ impl ClaudeSession {
         }
         if let Some(model) = &config.model {
             args.extend(["--model".into(), model.clone()]);
+        }
+        if let Some(effort) = &config.effort {
+            args.extend(["--effort".into(), effort.clone()]);
         }
 
         let spawned = spawn_child(&config, &args)?;
@@ -201,6 +283,10 @@ impl Reader {
                         self.emitter
                             .emit(ProviderEvent::ResumeCursor(session_id.to_owned()));
                     }
+                    self.emitter.emit(ProviderEvent::ModelInUse {
+                        model: message["model"].as_str().map(str::to_owned),
+                        effort: None,
+                    });
                 }
                 Some("compact_boundary") => {
                     self.emitter

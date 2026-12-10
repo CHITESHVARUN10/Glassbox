@@ -107,3 +107,69 @@ extension RateLimitWindow {
         resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
     }
 }
+
+extension AgentProvider {
+    /// Accent for the provider's mark in pickers.
+    var tint: Color {
+        switch self {
+        case .codex: .primary
+        case .claudeCode: Color(red: 0.85, green: 0.47, blue: 0.34)
+        case .antigravity: Color(red: 0.36, green: 0.55, blue: 0.98)
+        }
+    }
+}
+
+extension ModelInfo: @retroactive Identifiable {
+    /// Compact label for the composer: "GPT-6.2-Sol" → "6.2 Sol", "Opus 5.5" stays.
+    var shortName: String {
+        var name = displayName
+        if name.hasPrefix("GPT-") {
+            name = String(name.dropFirst(4)).replacingOccurrences(of: "-", with: " ")
+        }
+        return name
+    }
+}
+
+enum ReasoningEffort {
+    static func title(_ effort: String) -> String {
+        switch effort {
+        case "xhigh": "Extra High"
+        case "max": "Max"
+        case "ultra": "Ultra"
+        case "minimal": "Minimal"
+        case "none": "None"
+        default: effort.prefix(1).uppercased() + effort.dropFirst()
+        }
+    }
+}
+
+extension SourceLanguage {
+    /// Language for a Markdown code fence tag (`rust`, `ts`, `py`, …).
+    init?(fenceTag: String?) {
+        guard let tag = fenceTag?.lowercased().split(separator: " ").first.map(String.init) else { return nil }
+        switch tag {
+        case "swift": self = .swift
+        case "rust", "rs": self = .rust
+        case "ts", "typescript": self = .typeScript
+        case "tsx": self = .tsx
+        case "js", "javascript", "jsx", "mjs", "cjs": self = .javaScript
+        case "py", "python", "python3": self = .python
+        case "go", "golang": self = .go
+        case "java": self = .java
+        case "kotlin", "kt", "kts": self = .kotlin
+        case "json", "jsonc": self = .json
+        case "toml": self = .toml
+        case "yaml", "yml": self = .yaml
+        case "html", "xml", "svg": self = .html
+        case "css", "scss": self = .css
+        default: return nil
+        }
+    }
+}
+
+extension ProviderStatus {
+    /// "codex-cli 0.175.0" / "2.1.337 (Claude Code)" → "0.175.0" / "2.1.337".
+    var versionNumber: String? {
+        version.map { raw in raw.firstMatch(of: /\d+(\.\d+)+/).map { String($0.output.0) } ?? raw }
+    }
+}

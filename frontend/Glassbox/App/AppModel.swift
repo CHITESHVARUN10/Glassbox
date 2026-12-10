@@ -52,12 +52,15 @@ final class AppModel {
         await openFolder(at: URL(filePath: (folder as NSString).expandingTildeInPath, directoryHint: .isDirectory))
         if let file = value(after: "--file") {
             await workspace?.openFile(at: file)
+            // `--preview` shows a Markdown file rendered.
+            if arguments.contains("--preview") { workspace?.activeDocument?.showsPreview = true }
         }
-        // `--ask "<question>" [--provider claude_code|codex|antigravity]` starts a chat.
+        // `--ask "<question>" [--provider claude_code|codex|antigravity] [--model id] [--effort e]`
+        // starts a chat. Use cheap models when testing, e.g. `--model haiku`.
         if let question = value(after: "--ask"), let workspace {
-            if let provider = value(after: "--provider").flatMap(AgentProvider.init(storageKey:)) {
-                workspace.assistant.startDraftThread(provider: provider)
-            }
+            let provider = value(after: "--provider").flatMap(AgentProvider.init(storageKey:))
+                ?? workspace.assistant.activeProvider
+            workspace.assistant.prepareNewChat(provider: provider, model: value(after: "--model"), effort: value(after: "--effort"))
             await workspace.assistant.send(text: question, selection: nil)
         }
     }

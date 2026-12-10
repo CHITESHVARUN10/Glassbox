@@ -18,18 +18,18 @@ final class AssistantModel {
 
     /// Permission level for the next new chat.
     var newThreadLevel: PermissionLevel = .explain
-    /// The provider the user last picked (persisted).
-    private var preferredProvider: AgentProvider? {
-        didSet { UserDefaults.standard.set(preferredProvider?.storageKey, forKey: Self.providerKey) }
+    /// Agent, model and effort for the next new chat (persisted).
+    private(set) var nextChat: ModelChoice {
+        didSet { nextChat.save(forKey: Self.choiceKey) }
     }
 
-    private static let providerKey = "assistant.defaultProvider"
+    private static let choiceKey = "assistant.nextChat"
 
     init(projectID: String, center: AgentCenter, core: CoreService) {
         self.projectID = projectID
         self.center = center
         self.core = core
-        preferredProvider = UserDefaults.standard.string(forKey: Self.providerKey).flatMap(AgentProvider.init(storageKey:))
+        nextChat = ModelChoice.load(forKey: Self.choiceKey) ?? ModelChoice(provider: .claudeCode)
     }
 
     var selectedThread: ThreadState? {
@@ -46,15 +46,9 @@ final class AssistantModel {
         threads.reduce(0) { $0 + $1.completedTurns }
     }
 
-    /// The provider for new chats: last picked, else the first ready one.
-    var defaultProvider: AgentProvider {
-        get { preferredProvider ?? center.providers.first(where: \.ready)?.provider ?? .claudeCode }
-        set { preferredProvider = newValue }
-    }
-
     /// Provider of the selected chat, or of the next new one.
     var activeProvider: AgentProvider {
-        selectedThread?.thread.provider ?? defaultProvider
+        selectedThread?.thread.provider ?? nextChat.provider
     }
 
     /// Permission level of the selected chat, or of the next new one.
@@ -62,10 +56,70 @@ final class AssistantModel {
         selectedThread?.thread.permissionLevel ?? newThreadLevel
     }
 
-    /// Start the next message in a fresh chat.
+    /// The model in use (or that will be used): the chosen one, else what the CLI reports,
+    /// else the CLI's default.
+    var activeModel: ModelInfo? {
+        if let thread = selectedThread {
+            return center.model(thread.thread.model ?? thread.liveModel, of: thread.thread.provider)
+        }
+        return center.model(nextChat.model, of: nextChat.provider)
+    }
+
+    /// The raw model id, for display before the model list has loaded.
+    var activeModelID: String? {
+        if let thread = selectedThread { return thread.thread.model ?? thread.liveModel }
+        return nextChat.model
+    }
+
+    var activeEffort: String? {
+        if let thread = selectedThread {
+            return thread.thread.effort ?? thread.liveEffort ?? activeModel?.defaultEffort
+        }
+        return nextChat.effort ?? activeModel?.defaultEffort
+    }
+
+    /// Start the next message in a fresh chat with this provider's default model.
     func startDraftThread(provider: AgentProvider) {
         selectedThreadID = nil
-        defaultProvider = provider
+        if provider != nextChat.provider {
+            nextChat = ModelChoice(provider: provider)
+        }
+    }
+
+    /// The next message starts a new chat with exactly this agent / model / effort.
+    func prepareNewChat(provider: AgentProvider, model: String?, effort: String?) {
+        selectedThreadID = nil
+        nextChat = ModelChoice(provider: provider, model: model, effort: effort)
+    }
+
+    /// Pick a model. Within the current chat's agent this switches the chat's model (the
+    /// session resumes with it); another agent's model starts a new chat.
+    func choose(model: ModelInfo, of provider: AgentProvider) {
+        let keepEffort = activeEffort.flatMap { model.efforts.contains($0) ? $0 : nil }
+        if let thread = selectedThread, thread.thread.provider == provider {
+            update(thread, model: model.id, effort: thread.thread.effort.flatMap { model.efforts.contains($0) ? $0 : nil })
+        } else {
+            selectedThreadID = nil
+            nextChat = ModelChoice(provider: provider, model: model.id, effort: keepEffort)
+        }
+    }
+
+    func choose(effort: String?) {
+        if let thread = selectedThread {
+            update(thread, model: thread.thread.model, effort: effort)
+        } else {
+            nextChat.effort = effort
+        }
+    }
+
+    private func update(_ thread: ThreadState, model: String?, effort: String?) {
+        Task {
+            do {
+                try await core.setAgentModel(threadID: thread.id, model: model, effort: effort)
+            } catch {
+                errorMessage = error.userMessage
+            }
+        }
     }
 
     // MARK: Loading
@@ -73,7 +127,7 @@ final class AssistantModel {
     func load() async {
         isLoading = true
         defer { isLoading = false }
-        async let detection: Void = center.detectProviders()
+        async let detection: Void = center.loadModels()
         do {
             let records = try await core.agentThreads(projectID: projectID)
             threads = records.map { center.state(for: $0) }
@@ -99,12 +153,15 @@ final class AssistantModel {
     @discardableResult
     func newThread(provider: AgentProvider) async -> ThreadState? {
         do {
-            let record = try await core.createAgentThread(projectID: projectID, provider: provider, level: newThreadLevel)
+            let choice = nextChat.provider == provider ? nextChat : ModelChoice(provider: provider)
+            let record = try await core.createAgentThread(
+                projectID: projectID, provider: provider, level: newThreadLevel,
+                model: choice.model, effort: choice.effort
+            )
             let state = center.state(for: record)
             state.hasLoadedItems = true
             threads.append(state)
             selectedThreadID = state.id
-            defaultProvider = provider
             return state
         } catch {
             errorMessage = error.userMessage
@@ -123,7 +180,7 @@ final class AssistantModel {
     func send(text: String, selection: SelectionContext?) async {
         var thread = selectedThread
         if thread == nil {
-            thread = await newThread(provider: defaultProvider)
+            thread = await newThread(provider: nextChat.provider)
         }
         guard let thread, !thread.isBusy else { return }
         let previousDraft = draft
@@ -186,5 +243,25 @@ final class AssistantModel {
                 errorMessage = error.userMessage
             }
         }
+    }
+}
+
+/// Agent + model + effort for a new chat. `nil` model / effort = the CLI's default.
+struct ModelChoice: Equatable {
+    var provider: AgentProvider
+    var model: String?
+    var effort: String?
+
+    static func load(forKey key: String) -> ModelChoice? {
+        guard let stored = UserDefaults.standard.dictionary(forKey: key) as? [String: String],
+              let provider = stored["provider"].flatMap(AgentProvider.init(storageKey:)) else { return nil }
+        return ModelChoice(provider: provider, model: stored["model"], effort: stored["effort"])
+    }
+
+    func save(forKey key: String) {
+        var stored = ["provider": provider.storageKey]
+        stored["model"] = model
+        stored["effort"] = effort
+        UserDefaults.standard.set(stored, forKey: key)
     }
 }

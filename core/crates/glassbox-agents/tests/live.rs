@@ -49,6 +49,10 @@ fn wait_for_turn(events: &mpsc::Receiver<AgentEvent>, thread_id: &str) -> (TurnO
     panic!("turn did not finish in time");
 }
 
+/// Live tests run on the cheapest models: they cost the user real usage.
+const CLAUDE_TEST_MODEL: &str = "haiku";
+const CODEX_TEST_MODEL: &str = "gpt-6-luna";
+
 fn setup() -> (tempfile::TempDir, Arc<Mutex<Store>>, String) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -84,7 +88,13 @@ fn claude_round_trip_and_sticky_resume() {
     // First process: ask a question about the project.
     let (hub1, events) = hub(&store);
     let thread = hub1
-        .create_thread(&project_id, Provider::ClaudeCode, PermissionLevel::Explain)
+        .create_thread(
+            &project_id,
+            Provider::ClaudeCode,
+            PermissionLevel::Explain,
+            Some(CLAUDE_TEST_MODEL.into()),
+            Some("low".into()),
+        )
         .unwrap();
     {
         let store = store.lock().unwrap();
@@ -136,7 +146,13 @@ fn claude_explain_mode_blocks_writes() {
     let (dir, store, project_id) = setup();
     let (hub, events) = hub(&store);
     let thread = hub
-        .create_thread(&project_id, Provider::ClaudeCode, PermissionLevel::Explain)
+        .create_thread(
+            &project_id,
+            Provider::ClaudeCode,
+            PermissionLevel::Explain,
+            Some(CLAUDE_TEST_MODEL.into()),
+            Some("low".into()),
+        )
         .unwrap();
     {
         let store = store.lock().unwrap();
@@ -164,7 +180,13 @@ fn codex_round_trip_and_sticky_resume() {
     let (_dir, store, project_id) = setup();
     let (hub1, events) = hub(&store);
     let thread = hub1
-        .create_thread(&project_id, Provider::Codex, PermissionLevel::Explain)
+        .create_thread(
+            &project_id,
+            Provider::Codex,
+            PermissionLevel::Explain,
+            Some(CODEX_TEST_MODEL.into()),
+            Some("low".into()),
+        )
         .unwrap();
     hub1.send_message(
         &thread.id,
@@ -190,4 +212,22 @@ fn codex_round_trip_and_sticky_resume() {
     let (outcome, text) = wait_for_turn(&events, &thread.id);
     assert_eq!(outcome, TurnOutcome::Completed);
     assert!(text.contains("main.py"), "session was not resumed: {text}");
+}
+
+#[test]
+#[ignore = "needs the codex and claude CLIs"]
+fn lists_models() {
+    let (_dir, store, _project_id) = setup();
+    let hub = AgentHub::new(store).unwrap();
+    for provider in [Provider::ClaudeCode, Provider::Codex] {
+        let models = hub.models(provider, false).expect("models listed");
+        println!("{provider:?}: {models:#?}");
+        assert!(!models.is_empty());
+        assert_eq!(models.iter().filter(|m| m.is_default).count(), 1);
+        assert!(
+            models
+                .iter()
+                .all(|m| !m.efforts.is_empty() || m.is_secondary)
+        );
+    }
 }

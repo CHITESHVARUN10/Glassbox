@@ -40,6 +40,9 @@ struct WorkspaceView: View {
                 .help("Refresh file tree")
             }
             ToolbarItem(placement: .primaryAction) {
+                ThemeToolbarButton()
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     model.showsAssistant.toggle()
                 } label: {
@@ -48,6 +51,12 @@ struct WorkspaceView: View {
                 .help("Toggle assistant (⌥⌘0)")
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            // Project file links (agent answers, Markdown previews) open in the editor.
+            guard let reference = FileReference(url: url) else { return .systemAction }
+            Task { await model.reveal(path: reference.path, lines: reference.lines) }
+            return .handled
+        })
         .task { await model.fileTree.loadRoot() }
         .onChange(of: treeSelection) { _, newValue in
             guard let path = newValue, !isDirectory(path) else { return }
@@ -103,7 +112,14 @@ private struct EditorArea: View {
     var body: some View {
         VStack(spacing: 0) {
             if !model.documents.isEmpty {
-                EditorTabBar(model: model)
+                HStack(spacing: 0) {
+                    EditorTabBar(model: model)
+                    if let document = model.activeDocument, document.isMarkdown, document.unavailableReason == nil {
+                        MarkdownModeToggle(document: document)
+                            .padding(.horizontal, 8)
+                    }
+                }
+                .background(.bar)
             }
             ZStack {
                 Color(nsColor: themeStore.theme.editorBackground)
@@ -114,6 +130,8 @@ private struct EditorArea: View {
                             systemImage: "doc.questionmark",
                             description: Text(reason)
                         )
+                    } else if document.isMarkdown && document.showsPreview {
+                        MarkdownPreview(document: document, projectRoot: model.project.rootPath)
                     } else {
                         CodeEditorView(
                             document: document,
@@ -160,7 +178,31 @@ private struct EditorTabBar: View {
             .padding(.vertical, 6)
         }
         .scrollIndicators(.never)
-        .background(.bar)
+    }
+}
+
+/// Code ⇄ Preview switch for Markdown files.
+private struct MarkdownModeToggle: View {
+    @Bindable var document: EditorDocument
+
+    var body: some View {
+        Picker("Mode", selection: $document.showsPreview) {
+            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                .help("Markdown source")
+                .tag(false)
+            Image(systemName: "eye")
+                .help("Preview")
+                .tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Show the Markdown source or a GitHub-style preview (⇧⌘V)")
+        .background {
+            Button("") { document.showsPreview.toggle() }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+                .hidden()
+        }
     }
 }
 

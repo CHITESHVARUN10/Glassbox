@@ -112,24 +112,13 @@ private struct AssistantHeader: View {
                     }
                 }
             }
-            Section("New Chat") {
-                ForEach(AgentProvider.allCases) { provider in
-                    let status = model.center.status(of: provider)
-                    Button {
-                        model.startDraftThread(provider: provider)
-                    } label: {
-                        Label(provider.displayName, systemImage: provider.symbolName)
-                        if let status, !status.ready {
-                            Text(status.note ?? "Not available")
-                        }
-                    }
-                    .disabled(status.map { !$0.ready } ?? false)
-                }
+            Button {
+                model.startDraftThread(provider: model.activeProvider)
+            } label: {
+                Label("New Chat", systemImage: "square.and.pencil")
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: model.activeProvider.symbolName)
-                    .foregroundStyle(.tint)
                 Text(model.selectedThread?.thread.title ?? "New Chat")
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -275,7 +264,6 @@ private struct AssistantEmptyState: View {
                 }
                 .padding(.top, 28)
 
-                providerPicker
 
                 if let status = model.center.status(of: model.activeProvider), !status.ready {
                     Label(status.note ?? "\(model.activeProvider.displayName) isn't available.", systemImage: "exclamationmark.triangle")
@@ -308,41 +296,6 @@ private struct AssistantEmptyState: View {
             .padding(.horizontal, 16)
         }
     }
-
-    @ViewBuilder
-    private var providerPicker: some View {
-        if model.selectedThread == nil {
-            HStack(spacing: 6) {
-                ForEach(AgentProvider.allCases) { provider in
-                    let selected = provider == model.activeProvider
-                    let ready = model.center.status(of: provider)?.ready
-                    Button {
-                        model.startDraftThread(provider: provider)
-                    } label: {
-                        Label(provider.displayName, systemImage: provider.symbolName)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                            .background(selected ? AnyShapeStyle(.tint.opacity(0.18)) : AnyShapeStyle(.clear), in: .capsule)
-                            .opacity(ready == false ? 0.5 : 1)
-                            .contentShape(.capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .help(model.center.status(of: provider).map { status in
-                        status.ready ? "\(provider.displayName) \(status.version ?? "")" : (status.note ?? "Not available")
-                    } ?? "Checking…")
-                }
-            }
-            if model.center.isDetectingProviders {
-                ProgressView().controlSize(.small)
-            }
-        } else if let thread = model.selectedThread {
-            Label("\(thread.thread.provider.displayName) · \(thread.thread.permissionLevel.title)", systemImage: thread.thread.provider.symbolName)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
 }
 
 // MARK: - Composer
@@ -362,51 +315,60 @@ private struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             selectionChip
-            HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 TextField(placeholder, text: $model.draft, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .lineLimit(1...8)
+                    .font(.body)
+                    .lineLimit(2...10)
                     .focused($isFocused)
                     .onSubmit(send)
-                if isBusy {
-                    Button(action: model.stop) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .frame(width: 22, height: 22)
+                HStack(spacing: 6) {
+                    permissionMenu
+                    Spacer(minLength: 4)
+                    if let thread {
+                        ContextGauge(thread: thread, compact: model.compact)
                     }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.circle)
-                    .keyboardShortcut(".", modifiers: [.command])
-                    .help("Stop (⌘.)")
-                } else {
-                    Button(action: send) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.circle)
-                    .disabled(!canSend)
-                    .help("Send (Return)")
+                    ModelPicker(model: model)
+                    sendButton
                 }
+                .font(.callout)
             }
-            .padding(10)
-            .glassEffect(.regular, in: .rect(cornerRadius: 16))
-
-            HStack(spacing: 10) {
-                permissionMenu
-                Spacer()
-                if let thread {
-                    ContextGauge(thread: thread, compact: model.compact)
-                }
-            }
-            .font(.caption)
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .onTapGesture { isFocused = true }
         }
         .padding(12)
     }
 
+    @ViewBuilder
+    private var sendButton: some View {
+        if isBusy {
+            Button(action: model.stop) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .keyboardShortcut(".", modifiers: [.command])
+            .help("Stop (⌘.)")
+        } else {
+            Button(action: send) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .disabled(!canSend)
+            .help("Send (Return)")
+        }
+    }
+
     private var placeholder: String {
-        "Ask \(model.activeProvider.displayName) about this project…"
+        "Ask about this project…"
     }
 
     private func send() {
@@ -456,10 +418,21 @@ private struct Composer: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label(model.activeLevel.title, systemImage: model.activeLevel.symbolName)
-                .foregroundStyle(model.activeLevel == .fullAccess ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            HStack(spacing: 4) {
+                Image(systemName: model.activeLevel.symbolName)
+                Text(model.activeLevel.title)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(model.activeLevel == .fullAccess ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .contentShape(.capsule)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("What the agent may do without asking: \(model.activeLevel.summary)")
     }

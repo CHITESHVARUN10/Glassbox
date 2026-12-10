@@ -235,10 +235,31 @@ pub struct AgentThread {
     pub provider: Provider,
     pub title: String,
     pub permission_level: PermissionLevel,
+    /// Chosen model id; `None` uses the CLI's default.
     pub model: Option<String>,
+    /// Chosen reasoning effort; `None` uses the CLI's default.
+    pub effort: Option<String>,
     pub resume_cursor: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// A model a provider offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelInfo {
+    /// Value passed back to the CLI (`--model` / `model`).
+    pub id: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    /// Reasoning effort levels, lowest first. Empty when not configurable.
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    /// The CLI's default model.
+    pub is_default: bool,
+    /// Less common models, shown under "More".
+    pub is_secondary: bool,
+    /// Full model name this id resolves to (e.g. alias `opus` → `claude-opus-5-5`).
+    pub resolved_id: Option<String>,
 }
 
 /// Everything the UI needs to know, as one ordered stream.
@@ -281,6 +302,12 @@ pub enum AgentEvent {
     RateLimits {
         provider: Provider,
         windows: Vec<RateLimitWindow>,
+    },
+    /// The model (and effort) the running session actually uses, as reported by the CLI.
+    ModelInUse {
+        thread_id: String,
+        model: Option<String>,
+        effort: Option<String>,
     },
 }
 

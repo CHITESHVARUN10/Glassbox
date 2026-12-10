@@ -27,6 +27,9 @@ final class ThreadState: Identifiable {
     private(set) var permissions: [PermissionRequest] = []
     private(set) var contextUsed: UInt64?
     private(set) var contextWindow: UInt64?
+    /// Model / effort the running session reports (fills in when the thread uses defaults).
+    private(set) var liveModel: String?
+    private(set) var liveEffort: String?
     var hasLoadedItems = false
     /// Increments whenever a turn ends (used to resync the editor with disk).
     private(set) var completedTurns = 0
@@ -90,6 +93,11 @@ final class ThreadState: Identifiable {
         completedTurns += 1
     }
 
+    func setModelInUse(model: String?, effort: String?) {
+        if let model { liveModel = model }
+        if let effort { liveEffort = effort }
+    }
+
     private func rebuildIndex() {
         indexByID = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
@@ -103,6 +111,9 @@ final class AgentCenter {
     private(set) var providers: [ProviderStatus] = []
     private(set) var isDetectingProviders = false
     private(set) var rateLimits: [AgentProvider: [RateLimitWindow]] = [:]
+    /// Models each provider offers (loaded on demand).
+    private(set) var models: [AgentProvider: [ModelInfo]] = [:]
+    @ObservationIgnored private var loadingModels: Set<AgentProvider> = []
     @ObservationIgnored private var threads: [String: ThreadState] = [:]
 
     init(core: CoreService) {
@@ -127,6 +138,34 @@ final class AgentCenter {
 
     func status(of provider: AgentProvider) -> ProviderStatus? {
         providers.first { $0.provider == provider }
+    }
+
+    // MARK: Models
+
+    /// Loads the model lists of every ready provider (once).
+    func loadModels(refresh: Bool = false) async {
+        await detectProviders()
+        await withTaskGroup(of: Void.self) { group in
+            for status in providers where status.ready {
+                group.addTask { await self.loadModels(for: status.provider, refresh: refresh) }
+            }
+        }
+    }
+
+    func loadModels(for provider: AgentProvider, refresh: Bool = false) async {
+        guard refresh || models[provider] == nil, !loadingModels.contains(provider) else { return }
+        loadingModels.insert(provider)
+        defer { loadingModels.remove(provider) }
+        if let list = try? await core.agentModels(provider: provider, refresh: refresh) {
+            models[provider] = list
+        }
+    }
+
+    /// Finds a model by id or by the full name an alias resolves to.
+    func model(_ id: String?, of provider: AgentProvider) -> ModelInfo? {
+        let list = models[provider] ?? []
+        guard let id else { return list.first(where: \.isDefault) }
+        return list.first { $0.id == id } ?? list.first { $0.resolvedId == id }
     }
 
     // MARK: Threads
@@ -168,6 +207,8 @@ final class AgentCenter {
             threads[threadID]?.setContext(used: used, window: window)
         case .rateLimits(let provider, let windows):
             rateLimits[provider] = windows
+        case .modelInUse(let threadID, let model, let effort):
+            threads[threadID]?.setModelInUse(model: model, effort: effort)
         }
     }
 }

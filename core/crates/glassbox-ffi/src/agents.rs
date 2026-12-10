@@ -266,6 +266,7 @@ pub struct AgentThread {
     pub title: String,
     pub permission_level: PermissionLevel,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub resume_cursor: Option<String>,
     /// Unix seconds.
     pub created_at: i64,
@@ -282,6 +283,7 @@ impl From<a::AgentThread> for AgentThread {
             title: t.title,
             permission_level: t.permission_level.into(),
             model: t.model,
+            effort: t.effort,
             resume_cursor: t.resume_cursor,
             created_at: t.created_at,
             updated_at: t.updated_at,
@@ -327,6 +329,39 @@ pub enum AgentEvent {
         provider: AgentProvider,
         windows: Vec<RateLimitWindow>,
     },
+    ModelInUse {
+        thread_id: String,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+}
+
+/// A model a provider offers.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModelInfo {
+    pub id: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub is_default: bool,
+    pub is_secondary: bool,
+    pub resolved_id: Option<String>,
+}
+
+impl From<a::ModelInfo> for ModelInfo {
+    fn from(m: a::ModelInfo) -> Self {
+        Self {
+            id: m.id,
+            display_name: m.display_name,
+            description: m.description,
+            efforts: m.efforts,
+            default_effort: m.default_effort,
+            is_default: m.is_default,
+            is_secondary: m.is_secondary,
+            resolved_id: m.resolved_id,
+        }
+    }
 }
 
 impl From<a::AgentEvent> for AgentEvent {
@@ -382,6 +417,15 @@ impl From<a::AgentEvent> for AgentEvent {
             E::RateLimits { provider, windows } => Self::RateLimits {
                 provider: provider.into(),
                 windows: windows.into_iter().map(Into::into).collect(),
+            },
+            E::ModelInUse {
+                thread_id,
+                model,
+                effort,
+            } => Self::ModelInUse {
+                thread_id,
+                model,
+                effort,
             },
         }
     }

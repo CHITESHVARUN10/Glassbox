@@ -445,11 +445,43 @@ impl GlassboxEngine {
         project_id: String,
         provider: AgentProvider,
         permission_level: PermissionLevel,
+        model: Option<String>,
+        effort: Option<String>,
     ) -> FfiResult<AgentThread> {
         Ok(self
             .agents
-            .create_thread(&project_id, provider.into(), permission_level.into())?
+            .create_thread(
+                &project_id,
+                provider.into(),
+                permission_level.into(),
+                model,
+                effort,
+            )?
             .into())
+    }
+
+    /// Models the provider offers. Blocking the first time (asks the CLI); cached after.
+    pub fn agent_models(
+        &self,
+        provider: AgentProvider,
+        refresh: bool,
+    ) -> FfiResult<Vec<ModelInfo>> {
+        Ok(self
+            .agents
+            .models(provider.into(), refresh)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Change a thread's model / reasoning effort (`None` = the CLI's default).
+    pub fn set_agent_model(
+        &self,
+        thread_id: String,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> FfiResult<()> {
+        Ok(self.agents.set_model(&thread_id, model, effort)?)
     }
 
     pub fn agent_thread_items(&self, thread_id: String) -> FfiResult<Vec<TranscriptItem>> {

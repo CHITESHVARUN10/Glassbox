@@ -73,8 +73,18 @@ nonisolated final class CoreService: Sendable {
         try engine.agentThreads(projectId: projectID)
     }
 
-    @concurrent func createAgentThread(projectID: String, provider: AgentProvider, level: PermissionLevel) async throws -> AgentThread {
-        try engine.createAgentThread(projectId: projectID, provider: provider, permissionLevel: level)
+    @concurrent func createAgentThread(
+        projectID: String, provider: AgentProvider, level: PermissionLevel, model: String?, effort: String?
+    ) async throws -> AgentThread {
+        try engine.createAgentThread(projectId: projectID, provider: provider, permissionLevel: level, model: model, effort: effort)
+    }
+
+    @concurrent func agentModels(provider: AgentProvider, refresh: Bool = false) async throws -> [ModelInfo] {
+        try engine.agentModels(provider: provider, refresh: refresh)
+    }
+
+    @concurrent func setAgentModel(threadID: String, model: String?, effort: String?) async throws {
+        try engine.setAgentModel(threadId: threadID, model: model, effort: effort)
     }
 
     @concurrent func agentItems(threadID: String) async throws -> [TranscriptItem] {

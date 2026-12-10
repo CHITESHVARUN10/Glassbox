@@ -13,7 +13,7 @@ use crate::{
     env::ShellEnvironment,
     policy::{self, Policy},
     prompt::{format_user_message, title_from_message},
-    providers::{DeltaKind, Emitter, Envelope, ProviderEvent, Session, SessionConfig},
+    providers::{self, DeltaKind, Emitter, Envelope, ProviderEvent, Session, SessionConfig},
     types::*,
 };
 
@@ -59,6 +59,8 @@ struct Inner {
     next_generation: std::sync::atomic::AtomicU64,
     turns: Mutex<HashMap<String, TurnState>>,
     pending: Mutex<HashMap<String, PendingPermission>>,
+    /// Model lists per provider (they rarely change; refreshed on demand).
+    models: Mutex<HashMap<Provider, Vec<ModelInfo>>>,
     events: mpsc::UnboundedSender<Envelope>,
 }
 
@@ -86,6 +88,7 @@ impl AgentHub {
             next_generation: std::sync::atomic::AtomicU64::new(1),
             turns: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            models: Mutex::new(HashMap::new()),
             events,
         });
         runtime.spawn(process_events(Arc::clone(&inner), receiver));
@@ -109,6 +112,36 @@ impl AgentHub {
         })
     }
 
+    /// Models the provider's CLI offers. Cached; `refresh` asks the CLI again.
+    pub fn models(&self, provider: Provider, refresh: bool) -> Result<Vec<ModelInfo>> {
+        if !refresh && let Some(models) = self.inner.models.lock().unwrap().get(&provider) {
+            return Ok(models.clone());
+        }
+        let inner = Arc::clone(&self.inner);
+        let models = self.runtime.block_on(async move {
+            let env = inner.env().await;
+            let program = env
+                .find(provider.binary())
+                .ok_or(AgentError::NotInstalled(provider.display_name()))?;
+            let config = SessionConfig {
+                program,
+                env_path: env.path.clone(),
+                cwd: std::env::temp_dir(),
+                level: PermissionLevel::Explain,
+                resume_cursor: None,
+                model: None,
+                effort: None,
+            };
+            providers::list_models(provider, config).await
+        })?;
+        self.inner
+            .models
+            .lock()
+            .unwrap()
+            .insert(provider, models.clone());
+        Ok(models)
+    }
+
     // ---- Threads ----------------------------------------------------------------------
 
     pub fn threads(&self, project_id: &str) -> Result<Vec<AgentThread>> {
@@ -126,6 +159,8 @@ impl AgentHub {
         project_id: &str,
         provider: Provider,
         level: PermissionLevel,
+        model: Option<String>,
+        effort: Option<String>,
     ) -> Result<AgentThread> {
         let now = now_secs();
         let row = AgentThreadRow {
@@ -134,7 +169,8 @@ impl AgentHub {
             provider: provider.as_str().to_owned(),
             title: DEFAULT_TITLE.to_owned(),
             permission_level: level.as_str().to_owned(),
-            model: None,
+            model,
+            effort,
             resume_cursor: None,
             created_at: now,
             updated_at: now,
@@ -161,7 +197,31 @@ impl AgentHub {
         let mut row = self.inner.thread_row(thread_id)?;
         row.permission_level = level.as_str().to_owned();
         self.inner.save_thread(row)?;
-        // The level maps to process flags, so restart the session (now, or after this turn).
+        self.restart_session_soon(thread_id);
+        Ok(())
+    }
+
+    /// Change the model and/or reasoning effort (`None` = the CLI's default). The session
+    /// restarts and resumes, so the conversation continues with the new model.
+    pub fn set_model(
+        &self,
+        thread_id: &str,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<()> {
+        let mut row = self.inner.thread_row(thread_id)?;
+        if row.model == model && row.effort == effort {
+            return Ok(());
+        }
+        row.model = model;
+        row.effort = effort;
+        self.inner.save_thread(row)?;
+        self.restart_session_soon(thread_id);
+        Ok(())
+    }
+
+    /// Settings map to process flags, so restart the session: now, or after the current turn.
+    fn restart_session_soon(&self, thread_id: &str) {
         let running = {
             let mut turns = self.inner.turns.lock().unwrap();
             let turn = turns.entry(thread_id.to_owned()).or_default();
@@ -174,7 +234,6 @@ impl AgentHub {
             self.runtime
                 .spawn(async move { inner.stop_session(&thread_id).await });
         }
-        Ok(())
     }
 
     pub fn delete_thread(&self, thread_id: &str) -> Result<()> {
@@ -341,6 +400,7 @@ fn thread_from_row(row: AgentThreadRow) -> Option<AgentThread> {
         project_id: row.project_id,
         title: row.title,
         model: row.model,
+        effort: row.effort,
         resume_cursor: row.resume_cursor,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -453,6 +513,7 @@ impl Inner {
                 .unwrap_or(PermissionLevel::Explain),
             resume_cursor: row.resume_cursor.clone(),
             model: row.model.clone(),
+            effort: row.effort.clone(),
         };
         let emitter = Emitter::new(thread_id.to_owned(), generation, self.events.clone());
         let session = Arc::new(Session::start(provider, config, emitter).await?);
@@ -723,6 +784,13 @@ async fn process_events(inner: Arc<Inner>, mut receiver: mpsc::UnboundedReceiver
                 {
                     inner.emit(AgentEvent::RateLimits { provider, windows });
                 }
+            }
+            ProviderEvent::ModelInUse { model, effort } => {
+                inner.emit(AgentEvent::ModelInUse {
+                    thread_id: thread_id.clone(),
+                    model,
+                    effort,
+                });
             }
             ProviderEvent::Exited(reason) => {
                 let is_current = {

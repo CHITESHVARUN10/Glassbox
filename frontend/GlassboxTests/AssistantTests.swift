@@ -4,38 +4,39 @@ import Testing
 @testable import Glassbox
 
 @MainActor struct AssistantTests {
-    @Test func markdownSplitsParagraphsHeadingsAndCode() {
-        let blocks = MarkdownBlock.parse("""
-        # Title
-        First line
-        - item
+    @Test func referencesBecomeCompactChips() throws {
+        let output = ChatMarkdown.linkingFileReferences(in: "decide() (`core/src/policy.rs:13`) and core/src/policy.rs:6-10.")
+        let url = FileReference(path: "core/src/policy.rs", lines: 13...13).url.absoluteString
+        #expect(output.hasPrefix("decide() [`policy.rs:13`](\(url)) and [`policy.rs:6–10`]("))
+        #expect(!output.contains("(["))
+    }
 
+    @Test func referencesInsideFencesLinksAndUrlsAreLeftAlone() {
+        let source = """
         ```rust
-        fn main() {}
+        let x = "a.rs:1";
         ```
-        Tail
-        """)
-        #expect(blocks == [
-            .heading(level: 1, "Title"),
-            .paragraph("First line\n•  item"),
-            .code(language: "rust", "fn main() {}"),
-            .paragraph("Tail"),
-        ])
+        See [docs](docs/a.md:3), https://example.com/a.rs:12, version 1.2:3 and `not a ref`.
+        """
+        #expect(ChatMarkdown.linkingFileReferences(in: source) == source)
     }
 
-    @Test func unterminatedFenceStillRendersAsCode() {
-        #expect(MarkdownBlock.parse("```\nlet x") == [.code(language: nil, "let x")])
+    @Test func chipUrlsRoundTrip() throws {
+        let reference = FileReference(path: "src/a (copy).rs", lines: 4...9)
+        #expect(!reference.url.absoluteString.contains("("))
+        #expect(FileReference(url: reference.url) == reference)
     }
 
-    @Test func fileReferencesBecomeLinks() throws {
-        let text = MarkdownBlock.attributed("See src/app.rs:12-40 and `main.py:3`.")
-        let links = text.runs.compactMap(\.link)
-        #expect(links.count == 2)
-        let first = try #require(FileReference(url: links[0]))
-        #expect(first.path == "src/app.rs")
-        #expect(first.lines == 12...40)
-        let second = try #require(FileReference(url: links[1]))
-        #expect(second == FileReference(path: "main.py", lines: 3...3))
+    @Test func modelShortNamesAndEfforts() {
+        let model = ModelInfo(
+            id: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: nil, efforts: ["low", "xhigh"],
+            defaultEffort: nil, isDefault: true, isSecondary: false, resolvedId: nil
+        )
+        #expect(model.shortName == "6.2 Sol")
+        #expect(ReasoningEffort.title("xhigh") == "Extra High")
+        #expect(ReasoningEffort.title("high") == "High")
+        #expect(SourceLanguage(fenceTag: "ts") == .typeScript)
+        #expect(SourceLanguage(fenceTag: "brainfuck") == nil)
     }
 
     @Test func agentMarkdownLinksParse() throws {
@@ -50,7 +51,7 @@ import Testing
     @Test func threadStateAppliesDeltasAndMergesLoadedItems() {
         let thread = AgentThread(
             id: "t", projectId: "p", provider: .claudeCode, title: "Chat",
-            permissionLevel: .explain, model: nil, resumeCursor: nil, createdAt: 0, updatedAt: 0
+            permissionLevel: .explain, model: nil, effort: nil, resumeCursor: nil, createdAt: 0, updatedAt: 0
         )
         let state = ThreadState(thread: thread)
         state.upsert(TranscriptItem(id: "a", content: .agentMessage(text: "Hel"), status: .inProgress, createdAt: 2))

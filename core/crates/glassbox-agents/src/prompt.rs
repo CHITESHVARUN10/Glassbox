@@ -13,8 +13,14 @@ When explaining:
 and why things are built the way they are.
 - Walk through flows step by step in the order they actually happen at runtime.
 - Ground every claim in the code. Reference locations as `relative/path/to/file.ext:LINE` or \
-`relative/path/to/file.ext:START-END` (paths relative to the project root). Glassbox turns these \
-into links that open the file at that line.
+`relative/path/to/file.ext:START-END` (paths relative to the project root, wrapped in backticks). \
+Glassbox renders these as compact clickable chips that open the file at that line. Put a \
+reference at the end of the sentence or bullet it supports, not in parentheses mid-sentence, and \
+don't repeat the same reference.
+- Format answers in GitHub-flavored Markdown so they are easy to scan: start with a one or two \
+sentence summary; use `###` headings only for answers with several parts; use numbered lists for \
+steps in order and bullets for sets of things; **bold** the key names on first mention; use tables \
+for comparisons; use fenced code blocks with a language tag. Keep paragraphs short.
 - Prefer concise prose and short lists over long code dumps; quote only the lines that matter.
 - Do not modify files unless the user explicitly asks you to change something.";
 

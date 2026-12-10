@@ -22,6 +22,10 @@ settings:
 packages:
   GlassboxCore:
     path: Packages/GlassboxCore
+  # GitHub-flavored Markdown rendering for chat answers and the .md preview.
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    exactVersion: 2.4.1
 
 targets:
   Glassbox:
@@ -31,6 +35,7 @@ targets:
       - path: Glassbox
     dependencies:
       - package: GlassboxCore
+      - package: MarkdownUI
     settings:
       base:
         PRODUCT_NAME: Glassbox

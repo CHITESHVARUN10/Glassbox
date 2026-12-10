@@ -2,7 +2,7 @@ import GlassboxCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The launch screen: brand, primary actions and recent projects.
+/// The launch screen: the glass box, primary actions, recent projects and agent readiness.
 struct HomeView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(ThemeStore.self) private var themeStore
@@ -11,24 +11,26 @@ struct HomeView: View {
     var body: some View {
         let theme = themeStore.theme
 
-        GlassEffectContainer(spacing: 24) {
-            HStack(alignment: .top, spacing: 24) {
-                welcomePanel(theme: theme)
-                    .frame(width: 360)
-                RecentProjectsPanel()
-                    .frame(maxWidth: 560)
+        GeometryReader { proxy in
+        ScrollView {
+            VStack(alignment: .leading, spacing: 40) {
+                hero(theme: theme)
+                GlassEffectContainer(spacing: 20) {
+                    HStack(alignment: .top, spacing: 20) {
+                        RecentProjectsPanel(isDropTargeted: isDropTargeted)
+                            .frame(maxWidth: .infinity)
+                        AgentsPanel()
+                            .frame(width: 280)
+                    }
+                }
             }
-            .frame(maxHeight: 520)
+            .frame(maxWidth: 940, alignment: .leading)
+            .padding(.horizontal, 48)
+            .padding(.vertical, 40)
+            .frame(maxWidth: .infinity, minHeight: proxy.size.height * 0.92)
         }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 28)
-                    .strokeBorder(theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    .padding(16)
-                    .allowsHitTesting(false)
-            }
+        .scrollIndicators(.never)
+        .scrollBounceBehavior(.basedOnSize)
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: \.hasDirectoryPath) else { return false }
@@ -36,101 +38,189 @@ struct HomeView: View {
             return true
         } isTargeted: { isDropTargeted = $0 }
         .toolbar {
-            ToolbarItem(placement: .principal) { Text("") }
+            ToolbarItem(placement: .primaryAction) {
+                ThemeToolbarButton()
+            }
         }
+        .task { await appModel.agents.detectProviders() }
     }
 
-    private func welcomePanel(theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Image(systemName: "cube.transparent")
-                .font(.system(size: 54, weight: .thin))
-                .foregroundStyle(theme.accent.gradient)
-                .padding(.bottom, 4)
+    private func hero(theme: Theme) -> some View {
+        HStack(alignment: .center, spacing: 36) {
+            GlassCube(theme: theme)
+                .frame(width: 230, height: 250)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 14) {
                 Text("Glassbox")
-                    .font(.system(size: 34, weight: .semibold, design: .rounded))
+                    .font(.system(size: 46, weight: .semibold).width(.expanded))
+                    .tracking(-0.5)
                 Text("See inside your software.")
-                    .font(.title3)
+                    .font(.title2)
                     .foregroundStyle(.secondary)
-            }
+                Text("Open a project, read its code and ask how it works. Answers point to the exact lines, using the coding agents you already have.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 460, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 6)
 
-            Text("Open a project and ask how it works. Glassbox explains with animated, code-linked diagrams, using the coding agents you already have.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button {
+                        appModel.isPickingFolder = true
+                    } label: {
+                        Label("Open Folder…", systemImage: "folder")
+                            .padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .help("Open a local folder (⌘O)")
 
-            Spacer(minLength: 8)
-
-            VStack(spacing: 10) {
-                Button {
-                    appModel.isPickingFolder = true
-                } label: {
-                    Label("Open Folder…", systemImage: "folder")
-                        .frame(maxWidth: .infinity)
+                    Button {
+                        appModel.isShowingCloneSheet = true
+                    } label: {
+                        Label("Clone Repository…", systemImage: "arrow.down.circle")
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .help("Clone a git repository (⇧⌘O)")
                 }
-                .buttonStyle(.glassProminent)
-                .controlSize(.large)
-                .keyboardShortcut("o")
-
-                Button {
-                    appModel.isShowingCloneSheet = true
-                } label: {
-                    Label("Clone Repository…", systemImage: "arrow.down.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
                 .controlSize(.large)
             }
-
-            Text("Tip: drop a folder anywhere on this window.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity)
-
-            Text("Core v\(coreVersion())")
-                .font(.caption2.monospaced())
-                .foregroundStyle(.quaternary)
-                .frame(maxWidth: .infinity)
         }
-        .padding(28)
-        .frame(maxHeight: .infinity)
-        .glassPanel(cornerRadius: 28)
     }
 }
 
-/// Recent projects list with context actions.
+/// Recent projects, with folder drop.
 private struct RecentProjectsPanel: View {
+    @Environment(AppModel.self) private var appModel
+    let isDropTargeted: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Recent")
+                .font(.headline)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+
+            if appModel.recentProjects.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "square.dashed")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    Text("Projects you open show up here.")
+                        .foregroundStyle(.secondary)
+                    Text("Open a folder, clone a repository, or drop a folder on this window.")
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, minHeight: 220)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(appModel.recentProjects.prefix(8), id: \.id) { project in
+                        RecentProjectRow(project: project)
+                    }
+                }
+                Text("Drop a folder on this window to open it.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .glassPanel(cornerRadius: 22)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 22)
+                    .strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// Which agent CLIs are ready, so setup problems are visible before the first question.
+private struct AgentsPanel: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
+        let center = appModel.agents
         VStack(alignment: .leading, spacing: 12) {
-            Text("Recent Projects")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-
-            if appModel.recentProjects.isEmpty {
-                ContentUnavailableView(
-                    "No Projects Yet",
-                    systemImage: "square.stack.3d.up.slash",
-                    description: Text("Open a folder or clone a repository to get started.")
-                )
-                .frame(maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(appModel.recentProjects, id: \.id) { project in
-                            RecentProjectRow(project: project)
-                        }
+            HStack {
+                Text("Agents")
+                    .font(.headline)
+                Spacer()
+                if center.isDetectingProviders {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        Task { await center.detectProviders(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
                     }
+                    .buttonStyle(.borderless)
+                    .help("Check again")
                 }
-                .scrollIndicators(.never)
             }
+            ForEach(AgentProvider.allCases) { provider in
+                AgentStatusRow(provider: provider, status: center.status(of: provider))
+            }
+            Text("Glassbox uses the CLIs you're already signed in to. It never sees your credentials.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(20)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .glassPanel(cornerRadius: 28)
+        .padding(18)
+        .glassPanel(cornerRadius: 22)
+    }
+}
+
+private struct AgentStatusRow: View {
+    let provider: AgentProvider
+    let status: ProviderStatus?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: provider.symbolName)
+                .fontWeight(.semibold)
+                .foregroundStyle(provider.tint)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.displayName)
+                    .font(.callout.weight(.medium))
+                Text(Self.inlineMarkdown(detail))
+                    .font(.caption)
+                    .foregroundStyle(status?.ready == false ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 4)
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .help(status?.ready == true ? "Ready" : "Not ready")
+        }
+    }
+
+    private var detail: String {
+        guard let status else { return "Checking…" }
+        if status.ready { return status.versionNumber.map { "Version \($0)" } ?? "Ready" }
+        return status.note ?? (status.installed ? "Not ready" : "Not installed")
+    }
+
+    static func inlineMarkdown(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+    }
+
+    private var dotColor: Color {
+        guard let status else { return .secondary.opacity(0.4) }
+        return status.ready ? .green : .orange
     }
 }
 

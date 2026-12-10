@@ -140,6 +140,14 @@ final class WorkspaceModel {
         let root = project.rootPath.hasSuffix("/") ? project.rootPath : project.rootPath + "/"
         if relative.hasPrefix(root) { relative.removeFirst(root.count) }
         if relative.hasPrefix("./") { relative.removeFirst(2) }
+        // Directory links (e.g. `#anchor` links in a preview resolve to the folder) do nothing.
+        var isDirectory: ObjCBool = false
+        let absolute = (root as NSString).appendingPathComponent(relative)
+        guard FileManager.default.fileExists(atPath: absolute, isDirectory: &isDirectory) else {
+            errorMessage = "\(path) isn't a file in this project."
+            return
+        }
+        guard !isDirectory.boolValue else { return }
         await openFile(at: relative)
         guard let lines, let document = documents.first(where: { $0.id == relative }) else { return }
         document.revealRequest = RevealRequest(lines: lines)

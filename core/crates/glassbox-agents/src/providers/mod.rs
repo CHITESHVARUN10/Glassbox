@@ -20,8 +20,8 @@ use tokio::{
 use crate::{
     AgentError, Result,
     types::{
-        PermissionDecision, PermissionLevel, Provider, RateLimitWindow, ToolKind, TranscriptItem,
-        TurnOutcome,
+        ModelInfo, PermissionDecision, PermissionLevel, Provider, RateLimitWindow, ToolKind,
+        TranscriptItem, TurnOutcome,
     },
 };
 
@@ -34,6 +34,7 @@ pub(crate) struct SessionConfig {
     pub level: PermissionLevel,
     pub resume_cursor: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,11 @@ pub(crate) enum ProviderEvent {
         window: Option<u64>,
     },
     RateLimits(Vec<RateLimitWindow>),
+    /// The model / effort in use, as reported by the CLI.
+    ModelInUse {
+        model: Option<String>,
+        effort: Option<String>,
+    },
     /// The process ended. `Some` carries the reason (stderr tail) when unexpected.
     Exited(Option<String>),
 }
@@ -218,6 +224,24 @@ pub(crate) fn clip(text: &str, max_chars: usize) -> String {
     let mut clipped: String = text.chars().take(max_chars).collect();
     clipped.push_str("\n…");
     clipped
+}
+
+/// The models a provider offers, asked from a short-lived CLI process.
+pub(crate) async fn list_models(
+    provider: Provider,
+    config: SessionConfig,
+) -> Result<Vec<ModelInfo>> {
+    let models = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        match provider {
+            Provider::Codex => codex::list_models(&config).await,
+            Provider::ClaudeCode => claude::list_models(&config).await,
+            // ACP reports models per session; nothing to list up front.
+            Provider::Antigravity => Ok(Vec::new()),
+        }
+    })
+    .await
+    .map_err(|_| AgentError::Protocol("Timed out listing models".into()))??;
+    Ok(models)
 }
 
 /// A running provider session.

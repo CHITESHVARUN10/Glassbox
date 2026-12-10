@@ -527,6 +527,7 @@ mod tests {
             level: crate::types::PermissionLevel::Explain,
             resume_cursor: None,
             model: None,
+            effort: None,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
         let session =

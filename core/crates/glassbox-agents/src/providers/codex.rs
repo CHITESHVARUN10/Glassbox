@@ -15,8 +15,8 @@ use crate::{
     prompt::GLASSBOX_INSTRUCTIONS,
     rpc::{Incoming, RpcClient},
     types::{
-        FileChange, FileChangeKind, ItemContent, ItemStatus, PermissionDecision, PermissionLevel,
-        RateLimitWindow, ToolKind, TranscriptItem, TurnOutcome, now_millis,
+        FileChange, FileChangeKind, ItemContent, ItemStatus, ModelInfo, PermissionDecision,
+        PermissionLevel, RateLimitWindow, ToolKind, TranscriptItem, TurnOutcome, now_millis,
     },
 };
 
@@ -25,6 +25,8 @@ pub struct CodexSession {
     child: tokio::sync::Mutex<Child>,
     thread_id: String,
     current_turn: Arc<Mutex<Option<String>>>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// Glassbox permission level → (approval policy, sandbox mode).
@@ -40,27 +42,98 @@ fn native_settings(level: PermissionLevel) -> (&'static str, &'static str) {
     }
 }
 
+/// `initialize` + `initialized` handshake.
+async fn handshake(rpc: &RpcClient, stderr: &StderrTail) -> Result<()> {
+    let init = rpc
+        .request(
+            "initialize",
+            json!({
+                "clientInfo": { "name": "glassbox", "title": "Glassbox", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": { "experimentalApi": false, "requestAttestation": false },
+            }),
+        )
+        .await;
+    if let Err(error) = init {
+        return Err(AgentError::Spawn(
+            stderr.summary().unwrap_or_else(|| error.to_string()),
+        ));
+    }
+    rpc.notify("initialized", None).await
+}
+
+/// Models from `model/list`.
+pub(crate) async fn list_models(config: &SessionConfig) -> Result<Vec<ModelInfo>> {
+    let mut spawned = spawn_child(config, &["app-server".to_owned()])?;
+    let (rpc, _incoming) = RpcClient::start(spawned.stdin, spawned.stdout, false);
+    handshake(&rpc, &spawned.stderr).await?;
+    let response = rpc.request("model/list", json!({})).await;
+    // The user's config.toml may pick a different default model / effort than the server's.
+    let config_response = rpc
+        .request("config/read", json!({ "includeLayers": false }))
+        .await
+        .ok();
+    let _ = spawned.child.kill().await;
+    let mut models = parse_models(&response?);
+    if let Some(config) = config_response.as_ref().map(|c| &c["config"]) {
+        apply_user_config(
+            &mut models,
+            config["model"].as_str(),
+            config["model_reasoning_effort"].as_str(),
+        );
+    }
+    Ok(models)
+}
+
+/// Mark the configured model as the default, with the configured effort.
+fn apply_user_config(models: &mut [ModelInfo], model: Option<&str>, effort: Option<&str>) {
+    let Some(model) = model else { return };
+    if !models.iter().any(|m| m.id == model) {
+        return;
+    }
+    for info in models.iter_mut() {
+        info.is_default = info.id == model;
+        if info.is_default
+            && let Some(effort) = effort
+            && info.efforts.iter().any(|e| e == effort)
+        {
+            info.default_effort = Some(effort.to_owned());
+        }
+    }
+}
+
+fn parse_models(response: &Value) -> Vec<ModelInfo> {
+    response["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| !m["hidden"].as_bool().unwrap_or(false))
+        .filter_map(|m| {
+            let id = m["model"].as_str().or(m["id"].as_str())?.to_owned();
+            Some(ModelInfo {
+                display_name: m["displayName"].as_str().unwrap_or(&id).to_owned(),
+                description: m["description"].as_str().map(str::to_owned),
+                efforts: m["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+                    .collect(),
+                default_effort: m["defaultReasoningEffort"].as_str().map(str::to_owned),
+                is_default: m["isDefault"].as_bool().unwrap_or(false),
+                is_secondary: false,
+                resolved_id: None,
+                id,
+            })
+        })
+        .collect()
+}
+
 impl CodexSession {
     pub(crate) async fn start(config: SessionConfig, emitter: Emitter) -> Result<Self> {
         let spawned = spawn_child(&config, &["app-server".to_owned()])?;
         let (rpc, incoming) = RpcClient::start(spawned.stdin, spawned.stdout, false);
         let stderr = spawned.stderr;
-
-        let init = rpc
-            .request(
-                "initialize",
-                json!({
-                    "clientInfo": { "name": "glassbox", "title": "Glassbox", "version": env!("CARGO_PKG_VERSION") },
-                    "capabilities": { "experimentalApi": false, "requestAttestation": false },
-                }),
-            )
-            .await;
-        if let Err(error) = init {
-            return Err(AgentError::Spawn(
-                stderr.summary().unwrap_or_else(|| error.to_string()),
-            ));
-        }
-        rpc.notify("initialized", None).await?;
+        handshake(&rpc, &stderr).await?;
 
         let (approval, sandbox) = native_settings(config.level);
         let cwd = config.cwd.to_string_lossy().into_owned();
@@ -97,6 +170,13 @@ impl CodexSession {
             .ok_or_else(|| AgentError::Protocol("thread/start returned no thread id".into()))?
             .to_owned();
         emitter.emit(ProviderEvent::ResumeCursor(thread_id.clone()));
+        emitter.emit(ProviderEvent::ModelInUse {
+            model: response["model"].as_str().map(str::to_owned),
+            effort: config
+                .effort
+                .clone()
+                .or_else(|| response["reasoningEffort"].as_str().map(str::to_owned)),
+        });
 
         let current_turn = Arc::new(Mutex::new(None));
         tokio::spawn(event_loop(
@@ -125,20 +205,23 @@ impl CodexSession {
             child: tokio::sync::Mutex::new(spawned.child),
             thread_id,
             current_turn,
+            model: config.model,
+            effort: config.effort,
         })
     }
 
     pub(crate) async fn prompt(&self, text: String) -> Result<()> {
-        let response = self
-            .rpc
-            .request(
-                "turn/start",
-                json!({
-                    "threadId": self.thread_id,
-                    "input": [{ "type": "text", "text": text, "text_elements": [] }],
-                }),
-            )
-            .await?;
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+        });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
+        let response = self.rpc.request("turn/start", params).await?;
         if let Some(turn_id) = response["turn"]["id"].as_str() {
             *self.current_turn.lock().unwrap() = Some(turn_id.to_owned());
         }
@@ -449,6 +532,33 @@ async fn handle_request(
         PermissionDecision::Deny => "decline",
     };
     let _ = rpc.respond(id, json!({ "decision": decision })).await;
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn parses_models_and_applies_user_config() {
+        let response = json!({ "data": [
+            { "model": "a", "displayName": "A", "isDefault": true, "hidden": false,
+              "supportedReasoningEfforts": [{ "reasoningEffort": "low" }, { "reasoningEffort": "medium" }],
+              "defaultReasoningEffort": "low" },
+            { "model": "b", "displayName": "B", "isDefault": false,
+              "supportedReasoningEfforts": [{ "reasoningEffort": "medium" }] },
+            { "model": "hidden", "displayName": "H", "hidden": true },
+        ]});
+        let mut models = parse_models(&response);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].efforts, ["low", "medium"]);
+        apply_user_config(&mut models, Some("b"), Some("medium"));
+        assert!(!models[0].is_default);
+        assert!(models[1].is_default);
+        assert_eq!(models[1].default_effort.as_deref(), Some("medium"));
+        // Unknown configured models leave the server's default alone.
+        apply_user_config(&mut models, Some("zzz"), None);
+        assert!(models[1].is_default);
+    }
 }
 
 #[cfg(test)]

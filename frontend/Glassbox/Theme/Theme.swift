@@ -51,23 +51,26 @@ private extension Color {
 }
 
 extension Theme {
-    static let all: [Theme] = [.midnight, .graphite, .aurora, .ember, .daylight]
+    static let all: [Theme] = [.midnight, .obsidian, .graphite, .aurora, .ember, .daylight, .frost]
+    static let dark: [Theme] = all.filter(\.isDark)
+    static let light: [Theme] = all.filter { !$0.isDark }
     static let `default` = Theme.midnight
+    static let defaultLight = Theme.daylight
 
     static func with(id: String) -> Theme {
         all.first { $0.id == id } ?? .default
     }
 
-    /// Default: deep indigo with violet/blue glow.
+    /// Default: deep ink with a cool lens-blue accent and violet/cyan glows.
     static let midnight = Theme(
         id: "midnight", name: "Midnight", isDark: true,
-        backgroundTop: Color(hex: 0x0E1022), backgroundBottom: Color(hex: 0x07070F),
-        glowPrimary: Color(hex: 0x6D5BFF, opacity: 0.55), glowSecondary: Color(hex: 0x2F8CFF, opacity: 0.35),
-        accent: Color(hex: 0x8B7CFF),
-        editorBackground: NSColor(hex: 0x0B0C1A, alpha: 0.72),
-        text: NSColor(hex: 0xD7DAF0), gutterText: NSColor(hex: 0x4A4F72), gutterActiveText: NSColor(hex: 0xA9AEDB),
-        currentLine: NSColor(hex: 0xFFFFFF, alpha: 0.04), selection: NSColor(hex: 0x6D5BFF, alpha: 0.32),
-        caret: NSColor(hex: 0xB3A9FF),
+        backgroundTop: Color(hex: 0x070A14), backgroundBottom: Color(hex: 0x03050B),
+        glowPrimary: Color(hex: 0x9A86FF, opacity: 0.30), glowSecondary: Color(hex: 0x5CC8E8, opacity: 0.20),
+        accent: Color(hex: 0x8FA8FF),
+        editorBackground: NSColor(hex: 0x060912, alpha: 0.80),
+        text: NSColor(hex: 0xD5DBF0), gutterText: NSColor(hex: 0x3E4666), gutterActiveText: NSColor(hex: 0xA3AED6),
+        currentLine: NSColor(hex: 0xFFFFFF, alpha: 0.035), selection: NSColor(hex: 0x6F8CFF, alpha: 0.28),
+        caret: NSColor(hex: 0xA9BBFF),
         syntax: [
             .keyword: NSColor(hex: 0xC792EA), .function: NSColor(hex: 0x82AAFF), .type: NSColor(hex: 0xFFCB6B),
             .string: NSColor(hex: 0xC3E88D), .escape: NSColor(hex: 0x89DDFF), .number: NSColor(hex: 0xF78C6C),
@@ -76,6 +79,27 @@ extension Theme {
             .operator: NSColor(hex: 0x89DDFF), .punctuation: NSColor(hex: 0x8A90B8), .attribute: NSColor(hex: 0xFFCB6B),
             .tag: NSColor(hex: 0xFF7AA8), .label: NSColor(hex: 0xC792EA), .module: NSColor(hex: 0xFFCB6B),
             .embedded: NSColor(hex: 0xD7DAF0),
+        ]
+    )
+
+    /// Neutral, almost-black glass with a silver-blue accent. The darkest theme.
+    static let obsidian = Theme(
+        id: "obsidian", name: "Obsidian", isDark: true,
+        backgroundTop: Color(hex: 0x0A0A0C), backgroundBottom: Color(hex: 0x020203),
+        glowPrimary: Color(hex: 0x8A94B8, opacity: 0.16), glowSecondary: Color(hex: 0x4B5574, opacity: 0.16),
+        accent: Color(hex: 0xB8C4E6),
+        editorBackground: NSColor(hex: 0x040405, alpha: 0.86),
+        text: NSColor(hex: 0xDADCE2), gutterText: NSColor(hex: 0x3C3F48), gutterActiveText: NSColor(hex: 0xA6ABB8),
+        currentLine: NSColor(hex: 0xFFFFFF, alpha: 0.03), selection: NSColor(hex: 0x8C9BC8, alpha: 0.26),
+        caret: NSColor(hex: 0xC9D3F2),
+        syntax: [
+            .keyword: NSColor(hex: 0xC5A3FF), .function: NSColor(hex: 0x8CB4FF), .type: NSColor(hex: 0xE8C78A),
+            .string: NSColor(hex: 0xA8D8A0), .escape: NSColor(hex: 0x86D4E0), .number: NSColor(hex: 0xE6A07E),
+            .constant: NSColor(hex: 0xE6A07E), .comment: NSColor(hex: 0x5A5F6E), .variable: NSColor(hex: 0xDADCE2),
+            .parameter: NSColor(hex: 0xE3B9A6), .builtin: NSColor(hex: 0xE59AC0), .property: NSColor(hex: 0xA9CDF0),
+            .operator: NSColor(hex: 0x9AA3B8), .punctuation: NSColor(hex: 0x7A8091), .attribute: NSColor(hex: 0xE8C78A),
+            .tag: NSColor(hex: 0x8CB4FF), .label: NSColor(hex: 0xC5A3FF), .module: NSColor(hex: 0xE8C78A),
+            .embedded: NSColor(hex: 0xDADCE2),
         ]
     )
 
@@ -160,6 +184,27 @@ extension Theme {
             .operator: NSColor(hex: 0x0E7490), .punctuation: NSColor(hex: 0x6B6F86), .attribute: NSColor(hex: 0xA35A00),
             .tag: NSColor(hex: 0xBE185D), .label: NSColor(hex: 0x8A2BB9), .module: NSColor(hex: 0xA35A00),
             .embedded: NSColor(hex: 0x24263A),
+        ]
+    )
+
+    /// Cool light glass with a blue accent.
+    static let frost = Theme(
+        id: "frost", name: "Frost", isDark: false,
+        backgroundTop: Color(hex: 0xEEF3FA), backgroundBottom: Color(hex: 0xDCE5F1),
+        glowPrimary: Color(hex: 0x5CC8E8, opacity: 0.28), glowSecondary: Color(hex: 0x8FA8FF, opacity: 0.30),
+        accent: Color(hex: 0x2F6FDB),
+        editorBackground: NSColor(hex: 0xFBFDFF, alpha: 0.82),
+        text: NSColor(hex: 0x1E2A3B), gutterText: NSColor(hex: 0x9AA8BC), gutterActiveText: NSColor(hex: 0x41516B),
+        currentLine: NSColor(hex: 0x2F6FDB, alpha: 0.05), selection: NSColor(hex: 0x2F6FDB, alpha: 0.18),
+        caret: NSColor(hex: 0x2F6FDB),
+        syntax: [
+            .keyword: NSColor(hex: 0x6D3FC0), .function: NSColor(hex: 0x1F5FC9), .type: NSColor(hex: 0x8A5300),
+            .string: NSColor(hex: 0x1F7A4A), .escape: NSColor(hex: 0x0B7285), .number: NSColor(hex: 0xB3471B),
+            .constant: NSColor(hex: 0xB3471B), .comment: NSColor(hex: 0x8794A8), .variable: NSColor(hex: 0x1E2A3B),
+            .parameter: NSColor(hex: 0x9A3B1B), .builtin: NSColor(hex: 0xB0246B), .property: NSColor(hex: 0x0E5A8A),
+            .operator: NSColor(hex: 0x0B7285), .punctuation: NSColor(hex: 0x5D6B80), .attribute: NSColor(hex: 0x8A5300),
+            .tag: NSColor(hex: 0xB0246B), .label: NSColor(hex: 0x6D3FC0), .module: NSColor(hex: 0x8A5300),
+            .embedded: NSColor(hex: 0x1E2A3B),
         ]
     )
 }

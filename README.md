@@ -94,7 +94,7 @@ make lint        # rustfmt + clippy
 After changing Rust code, run `make core` (or `make core-debug` for faster builds) before building
 in Xcode. For development you can open a project directly:
 `open frontend/build/DerivedData/Build/Products/Debug/Glassbox.app --args --open ~/code/app --file src/main.rs`.
-Add `--ask "How does startup work?" --provider claude_code` (or `codex`, `antigravity`) to start a chat.
+Add `--ask "How does startup work?" --provider claude_code --model haiku` (or `codex` / `antigravity`, any model id, plus `--effort low`) to start a chat, and `--preview` to render a Markdown `--file`.
 
 Agents need their CLIs installed and signed in: `codex`, `claude`, and `agy` ≥ 1.5 (run `agy update`
 for ACP support). Live protocol tests run against your real accounts:

@@ -35,6 +35,8 @@ final class EditorDocument: Identifiable {
     private(set) var text: String
     private(set) var isDirty = false
     var cursor = CursorInfo()
+    /// Markdown files can switch between source and a rendered preview.
+    var showsPreview = false
     /// Pending scroll-to-lines request, consumed by the editor.
     var revealRequest: RevealRequest?
     /// Bumped when the buffer is replaced from disk (e.g. after an agent edited the file).
@@ -50,6 +52,10 @@ final class EditorDocument: Identifiable {
     @ObservationIgnored var savedScrollOrigin: CGPoint = .zero
 
     var relativePath: String { id }
+
+    var isMarkdown: Bool {
+        ["md", "markdown", "mdown", "mkd"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     init(file: TextFile) {
         id = file.relativePath

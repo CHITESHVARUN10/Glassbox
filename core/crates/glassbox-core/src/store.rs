@@ -67,6 +67,8 @@ const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL,
         PRIMARY KEY (thread_id, id)
     );",
+    // v3: reasoning effort per thread
+    "ALTER TABLE agent_threads ADD COLUMN effort TEXT;",
 ];
 
 /// A persisted agent conversation. Enum-like fields are stored as strings; the agents crate
@@ -79,6 +81,8 @@ pub struct AgentThreadRow {
     pub title: String,
     pub permission_level: String,
     pub model: Option<String>,
+    /// Reasoning effort (`low`, `high`, …); `None` uses the CLI's default.
+    pub effort: Option<String>,
     /// Provider-specific id used to resume the conversation (Codex thread id, Claude session
     /// id, ACP session id).
     pub resume_cursor: Option<String>,
@@ -213,6 +217,7 @@ impl Store {
             title: row.get("title")?,
             permission_level: row.get("permission_level")?,
             model: row.get("model")?,
+            effort: row.get("effort")?,
             resume_cursor: row.get("resume_cursor")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
@@ -222,8 +227,8 @@ impl Store {
     pub fn insert_thread(&self, thread: &AgentThreadRow) -> Result<()> {
         self.conn.execute(
             "INSERT INTO agent_threads
-                (id, project_id, provider, title, permission_level, model, resume_cursor, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                (id, project_id, provider, title, permission_level, model, resume_cursor, created_at, updated_at, effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 thread.id,
                 thread.project_id,
@@ -233,7 +238,8 @@ impl Store {
                 thread.model,
                 thread.resume_cursor,
                 thread.created_at,
-                thread.updated_at
+                thread.updated_at,
+                thread.effort
             ],
         )?;
         Ok(())
@@ -243,7 +249,8 @@ impl Store {
     pub fn update_thread(&self, thread: &AgentThreadRow) -> Result<()> {
         self.conn.execute(
             "UPDATE agent_threads
-             SET title = ?2, permission_level = ?3, model = ?4, resume_cursor = ?5, updated_at = ?6
+             SET title = ?2, permission_level = ?3, model = ?4, resume_cursor = ?5, updated_at = ?6,
+                 effort = ?7
              WHERE id = ?1",
             params![
                 thread.id,
@@ -251,7 +258,8 @@ impl Store {
                 thread.permission_level,
                 thread.model,
                 thread.resume_cursor,
-                thread.updated_at
+                thread.updated_at,
+                thread.effort
             ],
         )?;
         Ok(())
@@ -361,6 +369,7 @@ mod tests {
             title: "New chat".into(),
             permission_level: "explain".into(),
             model: None,
+            effort: None,
             resume_cursor: None,
             created_at: 1,
             updated_at: 1,
