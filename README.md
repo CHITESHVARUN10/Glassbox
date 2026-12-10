@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.png" width="160" alt="Glassbox icon"></p>
+
 # Glassbox
 
 **See inside your software.**
@@ -95,7 +97,13 @@ make run         # build and launch the app
 make open        # …or work in Xcode
 make test        # Rust + Swift tests
 make lint        # rustfmt + clippy
+make install     # universal Release build → /Applications/Glassbox.app
+make dmg         # …or package it as frontend/build/dist/Glassbox-<version>.dmg
 ```
+
+Release builds are universal (Apple silicon + Intel), so they need the Intel Rust target once:
+`rustup target add x86_64-apple-darwin`. Local builds are ad-hoc signed; Developer ID signing and
+notarization come with the first public release.
 
 After changing Rust code, run `make core` (or `make core-debug` for faster builds) before building
 in Xcode. For development you can open a project directly:
