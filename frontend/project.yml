@@ -1,0 +1,82 @@
+# XcodeGen spec. Generate the Xcode project with `make project` (or `xcodegen generate`).
+# Glassbox.xcodeproj is a build artifact and is not committed.
+name: Glassbox
+
+options:
+  bundleIdPrefix: dev.glassbox
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  groupSortPosition: top
+
+settings:
+  base:
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  GlassboxCore:
+    path: Packages/GlassboxCore
+
+targets:
+  Glassbox:
+    type: application
+    platform: macOS
+    sources:
+      - path: Glassbox
+    dependencies:
+      - package: GlassboxCore
+    settings:
+      base:
+        PRODUCT_NAME: Glassbox
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassbox.app
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Glassbox
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Glassbox contributors. Licensed under Apache-2.0."
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # Distributed as a notarized DMG, not via the App Store: no sandbox (we launch the
+        # user's agent CLIs), but hardened runtime is on for notarization.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        # Swift 6 with approachable concurrency: UI code is MainActor by default; background
+        # work is explicitly marked @concurrent.
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+
+  GlassboxTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: GlassboxTests
+    dependencies:
+      - target: Glassbox
+      - package: GlassboxCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.glassbox.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Glassbox.app/Contents/MacOS/Glassbox"
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+
+schemes:
+  Glassbox:
+    build:
+      targets:
+        Glassbox: all
+        GlassboxTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - GlassboxTests

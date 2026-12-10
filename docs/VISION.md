@@ -4,7 +4,7 @@
 > system works: animated architecture and request-flow diagrams, linked both ways to the exact
 > lines of code responsible, driven by the coding agents you already use.
 
-Status: brainstorming finished, milestone 1 next. License: **Apache-2.0**.
+Status: milestone 1 done, milestone 2 (agents) next. License: **Apache-2.0**.
 
 ---
 
@@ -133,7 +133,7 @@ Rust core (static lib / xcframework)
 
 ## 5. Milestones
 
-1. **Basics:** Xcode project + Cargo workspace + UniFFI bridge; home screen; local folder / clone;
+1. ✅ **Basics:** Xcode project + Cargo workspace + UniFFI bridge; home screen; local folder / clone;
    file tree; native editor with tree-sitter highlighting; dark glass theme.
 2. **Agents:** Provider trait; Codex (app-server), Claude Code (headless CLI), agy (ACP); chat with
    streaming, tool-call display, threads, resume cursors, permission levels, edit checkpoints.

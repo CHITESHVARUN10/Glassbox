@@ -7,8 +7,9 @@ Glassbox is a native macOS app that explains codebases. It doesn't stop at text 
 ways to the exact lines of code responsible. Under the hood it uses the coding agents you already
 have: Codex, Claude Code and Antigravity.
 
-> 🚧 **Status: early development.** Nothing is usable yet. This README describes what Glassbox
-> is being built to do.
+> 🚧 **Status: early development (Phase 1 of 5).** You can open or clone projects, browse files,
+> and read and edit code with syntax highlighting. AI explanations arrive in Phase 2. This README
+> describes what Glassbox is being built to do.
 
 ---
 
@@ -75,9 +76,42 @@ See [`docs/VISION.md`](docs/VISION.md) for the full design.
 
 Distributed as a signed, notarized DMG (not through the Mac App Store).
 
+## Building from source
+
+You need Xcode 26+, Rust (via [rustup](https://rustup.rs)) and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```sh
+make bootstrap   # build the Rust core → xcframework + Swift bindings, generate the Xcode project
+make run         # build and launch the app
+make open        # …or work in Xcode
+make test        # Rust + Swift tests
+make lint        # rustfmt + clippy
+```
+
+After changing Rust code, run `make core` (or `make core-debug` for faster builds) before building
+in Xcode. For development you can open a project directly:
+`open frontend/build/DerivedData/Build/Products/Debug/Glassbox.app --args --open ~/code/app --file src/main.rs`.
+
+### Repository layout
+
+```
+core/                         Rust workspace
+  crates/glassbox-core/       engine: projects, file system, tree-sitter highlighting, SQLite
+  crates/glassbox-ffi/        UniFFI layer exposing the engine to Swift (no logic of its own)
+  crates/uniffi-bindgen/      version-locked bindings generator
+frontend/                     SwiftUI app
+  project.yml                 XcodeGen spec (the .xcodeproj is generated, not committed)
+  Glassbox/                   app sources: App/, Core/, Theme/, Features/{Home,Workspace,FileTree,Editor,Assistant,Settings}
+  GlassboxTests/              Swift tests of the Swift ⇄ Rust bridge
+  Packages/GlassboxCore/      local Swift package wrapping the generated xcframework + bindings
+scripts/build-core.sh         cargo → xcframework + Swift bindings
+docs/VISION.md                product vision and design
+```
+
 ## Roadmap
 
-1. **Basics:** app shell, Rust core, project picker, file tree, native editor, theming
+1. ✅ **Basics:** app shell, Rust core, project picker, file tree, native editor, theming
 2. **Agents:** Codex, Claude Code and agy; chat, sessions, permissions
 3. **Visuals:** MCP server, scene format, animated canvas, diagram ↔ code linking
 4. **Polish:** usage limits, context meter, compaction, run panel, themes, DMG + auto-update

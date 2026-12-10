@@ -1,0 +1,14 @@
+[package]
+name = "uniffi-bindgen"
+description = "Workspace-local uniffi-bindgen CLI, version-locked to the uniffi used by glassbox-ffi."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }

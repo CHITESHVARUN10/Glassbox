@@ -1,0 +1,20 @@
+[package]
+name = "glassbox-ffi"
+description = "UniFFI bindings exposing the Glassbox core engine to Swift."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "glassbox_ffi"
+# staticlib: linked into the macOS app via an xcframework.
+# cdylib: used by uniffi-bindgen ("library mode") to read the exported interface.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+glassbox-core.workspace = true
+uniffi.workspace = true
+thiserror.workspace = true

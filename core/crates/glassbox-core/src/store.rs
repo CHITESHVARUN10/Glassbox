@@ -1,0 +1,228 @@
+//! SQLite persistence.
+//!
+//! Schema changes are applied as numbered migrations tracked by `PRAGMA user_version`.
+
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::Result;
+
+/// A project known to Glassbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub is_git_repo: bool,
+    /// Set when the project was created by cloning.
+    pub origin_url: Option<String>,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Unix seconds.
+    pub last_opened_at: i64,
+}
+
+/// Input for [`Store::upsert_project`].
+#[derive(Debug, Clone)]
+pub struct NewProject<'a> {
+    pub name: &'a str,
+    pub root_path: &'a str,
+    pub is_git_repo: bool,
+    pub origin_url: Option<&'a str>,
+}
+
+const MIGRATIONS: &[&str] = &[
+    // v1: projects
+    "CREATE TABLE projects (
+        id             TEXT PRIMARY KEY NOT NULL,
+        name           TEXT NOT NULL,
+        root_path      TEXT NOT NULL UNIQUE,
+        is_git_repo    INTEGER NOT NULL DEFAULT 0,
+        origin_url     TEXT,
+        created_at     INTEGER NOT NULL,
+        last_opened_at INTEGER NOT NULL
+    );
+    CREATE INDEX projects_last_opened ON projects(last_opened_at DESC);",
+];
+
+pub struct Store {
+    conn: Connection,
+}
+
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let mut store = Self { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let current: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(current.max(0) as usize) {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (index + 1) as i64)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
+        Ok(Project {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            root_path: row.get("root_path")?,
+            is_git_repo: row.get("is_git_repo")?,
+            origin_url: row.get("origin_url")?,
+            created_at: row.get("created_at")?,
+            last_opened_at: row.get("last_opened_at")?,
+        })
+    }
+
+    /// Insert a project, or refresh an existing one with the same root path. Marks it as
+    /// just opened either way.
+    pub fn upsert_project(&self, new: NewProject<'_>) -> Result<Project> {
+        let ts = now();
+        self.conn.execute(
+            "INSERT INTO projects (id, name, root_path, is_git_repo, origin_url, created_at, last_opened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT(root_path) DO UPDATE SET
+                name = excluded.name,
+                is_git_repo = excluded.is_git_repo,
+                origin_url = COALESCE(excluded.origin_url, projects.origin_url),
+                last_opened_at = excluded.last_opened_at",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                new.name,
+                new.root_path,
+                new.is_git_repo,
+                new.origin_url,
+                ts
+            ],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT * FROM projects WHERE root_path = ?1",
+            [new.root_path],
+            Self::project_from_row,
+        )?)
+    }
+
+    pub fn project(&self, id: &str) -> Result<Option<Project>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM projects WHERE id = ?1",
+                [id],
+                Self::project_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn recent_projects(&self, limit: u32) -> Result<Vec<Project>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT * FROM projects ORDER BY last_opened_at DESC, name LIMIT ?1")?;
+        let rows = stmt.query_map([limit], Self::project_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn touch_project(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET last_opened_at = ?1 WHERE id = ?2",
+            params![now(), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_project(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new<'a>(name: &'a str, root: &'a str) -> NewProject<'a> {
+        NewProject {
+            name,
+            root_path: root,
+            is_git_repo: false,
+            origin_url: None,
+        }
+    }
+
+    #[test]
+    fn upsert_is_idempotent_by_root() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.upsert_project(new("a", "/x/a")).unwrap();
+        let again = store
+            .upsert_project(NewProject {
+                origin_url: Some("https://h/a.git"),
+                ..new("a2", "/x/a")
+            })
+            .unwrap();
+        assert_eq!(a.id, again.id);
+        assert_eq!(again.name, "a2");
+        assert_eq!(again.origin_url.as_deref(), Some("https://h/a.git"));
+        assert_eq!(store.recent_projects(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recent_lists_and_removes() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.upsert_project(new("a", "/a")).unwrap();
+        store.upsert_project(new("b", "/b")).unwrap();
+        assert_eq!(store.recent_projects(10).unwrap().len(), 2);
+        store.remove_project(&a.id).unwrap();
+        let left = store.recent_projects(10).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, "b");
+        assert!(store.project(&a.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn migrations_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        Store::open(&path)
+            .unwrap()
+            .upsert_project(new("a", "/a"))
+            .unwrap();
+        assert_eq!(
+            Store::open(&path)
+                .unwrap()
+                .recent_projects(10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}

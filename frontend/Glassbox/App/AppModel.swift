@@ -1,0 +1,127 @@
+import Foundation
+import GlassboxCore
+import Observation
+
+/// App-wide state: the core engine, recent projects and the open workspace.
+@Observable
+final class AppModel {
+    let core: CoreService
+
+    private(set) var recentProjects: [ProjectRecord] = []
+    private(set) var workspace: WorkspaceModel?
+
+    // UI requests that can come from menus as well as views.
+    var isPickingFolder = false
+    var isShowingCloneSheet = false
+    var isConfirmingCloseProject = false
+    var errorMessage: String?
+
+    init() {
+        let dataDir = URL.applicationSupportDirectory
+            .appending(path: "Glassbox", directoryHint: .isDirectory)
+        do {
+            core = CoreService(engine: try GlassboxEngine(dataDir: dataDir.path(percentEncoded: false)))
+        } catch {
+            // Fall back to an in-memory store so the app stays usable; recents won't persist.
+            // swiftlint:disable:next force_try
+            core = CoreService(engine: try! GlassboxEngine.inMemory())
+            errorMessage = "Couldn't open Glassbox's data folder, so recent projects won't be saved. \(error.userMessage)"
+        }
+        Task {
+            await refreshRecents()
+            await handleLaunchArguments()
+        }
+    }
+
+    /// `--open <folder> [--file <relative path>]` opens a project (and file) at launch.
+    /// Handy for development: `open Glassbox.app --args --open ~/code/app --file src/main.rs`.
+    private func handleLaunchArguments() async {
+        let arguments = ProcessInfo.processInfo.arguments
+        func value(after flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
+        }
+        guard let folder = value(after: "--open") else { return }
+        await openFolder(at: URL(filePath: (folder as NSString).expandingTildeInPath, directoryHint: .isDirectory))
+        if let file = value(after: "--file") {
+            await workspace?.openFile(at: file)
+        }
+    }
+
+    /// For previews and tests.
+    init(core: CoreService) {
+        self.core = core
+    }
+
+    // MARK: Recents
+
+    func refreshRecents() async {
+        do {
+            recentProjects = try await core.recentProjects()
+        } catch {
+            present(error)
+        }
+    }
+
+    // MARK: Opening projects
+
+    func openFolder(at url: URL) async {
+        do {
+            let project = try await core.openFolder(path: url.path(percentEncoded: false))
+            show(project)
+        } catch {
+            present(error)
+        }
+    }
+
+    func reopen(_ project: ProjectRecord) async {
+        do {
+            show(try await core.reopenProject(id: project.id))
+        } catch {
+            present(error)
+            await refreshRecents()
+        }
+    }
+
+    /// Clones and opens the repository. Errors are thrown so the clone sheet can show them inline.
+    func cloneRepository(url: String, into parent: URL) async throws {
+        let project = try await core.cloneRepository(url: url, parentDir: parent.path(percentEncoded: false))
+        show(project)
+    }
+
+    func forget(_ project: ProjectRecord) async {
+        do {
+            try await core.forgetProject(id: project.id)
+        } catch {
+            present(error)
+        }
+        await refreshRecents()
+    }
+
+    private func show(_ project: ProjectRecord) {
+        workspace = WorkspaceModel(project: project, core: core)
+        Task { await refreshRecents() }
+    }
+
+    // MARK: Closing
+
+    func requestCloseProject() {
+        guard let workspace else { return }
+        if workspace.hasUnsavedChanges {
+            isConfirmingCloseProject = true
+        } else {
+            closeProject()
+        }
+    }
+
+    func closeProject() {
+        workspace = nil
+        Task { await refreshRecents() }
+    }
+
+    // MARK: Errors
+
+    func present(_ error: any Error) {
+        errorMessage = error.userMessage
+    }
+}

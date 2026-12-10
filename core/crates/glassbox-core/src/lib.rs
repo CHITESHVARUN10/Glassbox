@@ -1,0 +1,21 @@
+//! Glassbox core engine.
+//!
+//! Pure Rust, with no FFI concerns. The `glassbox-ffi` crate wraps this crate for Swift.
+//!
+//! Modules:
+//! - [`project`]: opening local folders and cloning repositories
+//! - [`fs`]: sandboxed, gitignore-aware file system access within a project root
+//! - [`language`]: language detection
+//! - [`highlight`]: tree-sitter based syntax highlighting (UTF-16 offsets for AppKit)
+//! - [`store`]: SQLite persistence (recent projects, later threads and sessions)
+
+pub mod engine;
+pub mod error;
+pub mod fs;
+pub mod highlight;
+pub mod language;
+pub mod project;
+pub mod store;
+
+pub use engine::Engine;
+pub use error::{CoreError, Result};

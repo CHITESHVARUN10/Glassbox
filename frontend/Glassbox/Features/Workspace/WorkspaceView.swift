@@ -1,0 +1,236 @@
+import GlassboxCore
+import SwiftUI
+
+/// An open project: file tree │ editor │ assistant.
+struct WorkspaceView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(ThemeStore.self) private var themeStore
+    @Bindable var model: WorkspaceModel
+    @State private var treeSelection: String?
+    @State private var columnVisibility = NavigationSplitViewVisibility.all
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            FileTreeView(tree: model.fileTree, selection: $treeSelection)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 420)
+        } detail: {
+            EditorArea(model: model)
+        }
+        .inspector(isPresented: $model.showsAssistant) {
+            AssistantPanel(model: model)
+                .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
+        }
+        .navigationTitle(model.project.name)
+        .navigationSubtitle((model.project.rootPath as NSString).abbreviatingWithTildeInPath)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    appModel.requestCloseProject()
+                } label: {
+                    Label("Projects", systemImage: "square.grid.2x2")
+                }
+                .help("Back to projects (⇧⌘W)")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    Task { await model.fileTree.refresh() }
+                } label: {
+                    Label("Refresh Files", systemImage: "arrow.clockwise")
+                }
+                .help("Refresh file tree")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.showsAssistant.toggle()
+                } label: {
+                    Label("Assistant", systemImage: "sparkles")
+                }
+                .help("Toggle assistant (⌥⌘0)")
+            }
+        }
+        .task { await model.fileTree.loadRoot() }
+        .onChange(of: treeSelection) { _, newValue in
+            guard let path = newValue, !isDirectory(path) else { return }
+            Task { await model.openFile(at: path) }
+        }
+        .onChange(of: model.activeDocumentID) { _, newValue in
+            if let newValue, treeSelection != newValue { treeSelection = newValue }
+        }
+        .confirmationDialog(
+            "Save changes to \(model.documentPendingClose?.name ?? "this file")?",
+            isPresented: Binding(
+                get: { model.documentPendingClose != nil },
+                set: { if !$0 { model.documentPendingClose = nil } }
+            ),
+            presenting: model.documentPendingClose
+        ) { document in
+            Button("Save") {
+                Task { if await model.save(document) { model.close(document) } }
+            }
+            Button("Don't Save", role: .destructive) { model.close(document) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Your changes will be lost if you don't save them.")
+        }
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(
+                get: { model.errorMessage != nil },
+                set: { if !$0 { model.errorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    private func isDirectory(_ path: String) -> Bool {
+        var stack = model.fileTree.roots
+        while let node = stack.popLast() {
+            if node.id == path { return node.isDirectory }
+            if path.hasPrefix(node.id + "/") { stack.append(contentsOf: node.children ?? []) }
+        }
+        return false
+    }
+}
+
+/// Tabs + editor + status bar.
+private struct EditorArea: View {
+    @Environment(ThemeStore.self) private var themeStore
+    let model: WorkspaceModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !model.documents.isEmpty {
+                EditorTabBar(model: model)
+            }
+            ZStack {
+                Color(nsColor: themeStore.theme.editorBackground)
+                if let document = model.activeDocument {
+                    if let reason = document.unavailableReason {
+                        ContentUnavailableView(
+                            "Can't Display \(document.name)",
+                            systemImage: "doc.questionmark",
+                            description: Text(reason)
+                        )
+                    } else {
+                        CodeEditorView(
+                            document: document,
+                            theme: themeStore.theme,
+                            fontSize: themeStore.editorFontSize,
+                            showsLineNumbers: themeStore.showsLineNumbers
+                        )
+                        .id(document.id)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "No File Open",
+                        systemImage: "doc.text.magnifyingglass",
+                        description: Text("Choose a file from the sidebar.")
+                    )
+                }
+            }
+            if let document = model.activeDocument, document.unavailableReason == nil {
+                StatusBar(document: document)
+            }
+        }
+    }
+}
+
+/// Open-file tabs.
+private struct EditorTabBar: View {
+    let model: WorkspaceModel
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 4) {
+                ForEach(model.documents) { document in
+                    EditorTab(
+                        document: document,
+                        isActive: document.id == model.activeDocumentID,
+                        select: { model.activeDocumentID = document.id },
+                        close: { model.requestClose(document) }
+                    )
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.never)
+        .background(.bar)
+    }
+}
+
+private struct EditorTab: View {
+    let document: EditorDocument
+    let isActive: Bool
+    let select: () -> Void
+    let close: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: FileIcon.symbol(forFileNamed: document.name, language: document.language))
+                .foregroundStyle(document.language?.tint ?? .secondary)
+                .font(.caption)
+            Text(document.name)
+                .font(.callout)
+                .lineLimit(1)
+            ZStack {
+                if document.isDirty && !isHovered {
+                    Circle().fill(.primary.opacity(0.7)).frame(width: 7, height: 7)
+                } else {
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(isHovered || isActive ? 1 : 0)
+                    .help("Close tab")
+                }
+            }
+            .frame(width: 14, height: 14)
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 5)
+        .background {
+            if isActive {
+                Capsule().fill(.tint.opacity(0.18))
+            } else if isHovered {
+                Capsule().fill(.primary.opacity(0.06))
+            }
+        }
+        .contentShape(.capsule)
+        .onTapGesture(perform: select)
+        .onHover { isHovered = $0 }
+        .help(document.relativePath)
+    }
+}
+
+/// Language, caret position and selection.
+private struct StatusBar: View {
+    let document: EditorDocument
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(document.relativePath)
+                .lineLimit(1)
+                .truncationMode(.head)
+            Spacer()
+            if let lines = document.cursor.selectedLines {
+                Text(lines.count == 1 ? "\(document.cursor.selectedLength) selected" :
+                    "Lines \(lines.lowerBound)–\(lines.upperBound) selected")
+            }
+            Text("Ln \(document.cursor.line), Col \(document.cursor.column)")
+                .monospacedDigit()
+            Text(document.language?.displayName ?? "Plain Text")
+            Text("UTF-8")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(.bar)
+    }
+}
