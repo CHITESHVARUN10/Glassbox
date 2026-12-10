@@ -1,0 +1,148 @@
+# Glassbox: Vision (working draft)
+
+> A native macOS app that doesn't just *answer* questions about a codebase. It **shows** how the
+> system works: animated architecture and request-flow diagrams, linked both ways to the exact
+> lines of code responsible, driven by the coding agents you already use.
+
+Status: brainstorming finished, milestone 1 next. License: **Apache-2.0**.
+
+---
+
+## 1. Who it's for
+
+- First user: me. Then friends and other developers. Free, distributed as a signed + notarized **DMG**
+  (not the Mac App Store: the sandbox would block launching the `claude` / `codex` / `agy` CLIs).
+- macOS **26+** only, so we can use the native Liquid Glass APIs.
+- The model is *bring your own agent*: the app has no AI backend or API keys of its own. It drives
+  the user's installed, signed-in harnesses, the same way T3 Code does.
+
+## 2. Core experience
+
+1. **Home screen:** recent projects, plus *Add project* → (a) choose a local folder (git or not), or
+   (b) clone a GitHub/Git URL.
+2. **Workspace:** file tree | native code editor | chat panel | explain canvas.
+3. Ask anything ("how does a request flow through auth?"), or **select lines** and ask "what is this?".
+4. The agent answers in text **and** drives the UI:
+   - draws an architecture or flow diagram on the canvas and animates it (a "packet" travelling
+     through components; steps such as encrypt → fragment → send),
+   - highlights the matching code ranges in the editor as each step plays,
+   - clicking a diagram node jumps to its code; clicking code reveals its node.
+5. Sessions are sticky: tomorrow's question continues today's context. Context % and usage limits
+   are always visible, and you can compact on demand.
+6. **Tweak & observe:** change something (e.g. a loop bound or a constant) yourself in the editor,
+   or ask the selected agent to make the change. The edit shows up as an inline diff that you can
+   undo, and the agent re-explains how the behaviour changes, updating the diagram and, if it is
+   allowed to run commands, showing the real program output.
+
+## 3. Feature pillars
+
+### 3.1 Projects
+- Local folder (with or without git) or git clone.
+- Several chat threads per project, like T3 Code.
+- *Later:* git-aware explanations, e.g. "how did this flow change between commit A and B?", with
+  diagrams of both versions side by side.
+
+### 3.2 Native editor
+- SwiftUI shell + TextKit 2 view, with **tree-sitter** (in Rust) for highlighting, folding and
+  symbol outline.
+- Day-one languages: Swift, Rust, TypeScript/TSX, JavaScript/JSX, Python, Go, Java, Kotlin
+  (+ JSON, YAML, TOML, Markdown, HTML/CSS as cheap extras).
+- Editable: tabs, find/replace, multi-file, dirty state, file watching for edits the agent makes.
+- Selection is a first-class context object (`file`, `range`, `symbol`) sent with each question.
+- v1 non-goals: LSP, debugger, extensions. It's an *explain-first* editor, not a VS Code replacement.
+
+### 3.3 Agents (providers)
+
+Rule: for each provider, use the **richest officially supported** integration; otherwise fall back to ACP.
+
+| Provider | v1? | Integration | Why |
+|---|---|---|---|
+| Codex | ✅ | `codex app-server` (JSON-RPC over stdio) | OpenAI's documented integration surface (what T3 Code uses): `thread/start/resume/fork`, approvals, rate limits |
+| Claude Code | ✅ | user's own `claude` CLI in headless stream-json mode (the same engine the Agent SDK drives) | `--resume`, `--permission-mode`, `--mcp-config`, permission prompts routed to our MCP server. **Terms need checking, see below.** |
+| Antigravity | ✅ | `agy acp` | official ACP since agy v1.5.0 (Nov 2026) |
+| OpenCode | later | `opencode acp` | native ACP |
+
+- Rust `Provider` trait so the UI never knows which protocol is underneath.
+- **We never touch credentials.** Each CLI uses its own login. Glassbox only launches the binary
+  the user has installed.
+- ⚠️ **Claude terms are unsettled.** Anthropic's rules on third-party apps using a Claude
+  subscription have changed several times in 2026 (Feb ban → SDK credit → changes paused in June).
+  Before shipping to other people, re-check the current Claude Code legal page and the help-center
+  article on using the Agent SDK with a Claude plan. An API-key option is the fallback.
+
+### 3.3.1 Permission levels (per thread, switchable any time)
+
+| Level | Reads | File edits | Shell commands |
+|---|---|---|---|
+| **Explain** (read-only) | auto | denied | denied |
+| **Ask** | auto | ask (shown as a diff) | ask |
+| **Auto-edit** (default for Tweak) | auto | auto, inside the project | ask, unless on the allowlist |
+| **Full access** | auto | auto | auto |
+
+- "Always allow" rules per project (e.g. `cargo test`, `npm run *`) so routine actions stop
+  prompting.
+- Every agent edit is checkpointed: an inline diff in the editor plus one-click revert, even when
+  it was auto-approved.
+- Maps onto each provider's native settings: Claude permission modes, Codex approval policy +
+  sandbox mode, ACP permission requests for agy.
+
+### 3.4 Explain canvas (the main differentiator)
+- The app runs its own **MCP server** and attaches it to every agent session (ACP passes MCP
+  servers through `session/new`). Tools:
+  - `render_scene(scene)`: draw or update a diagram
+  - `play_flow(scene_id, steps)`: animate a request or data flow
+  - `highlight_code(file, range, label, color)`: highlight lines in the editor
+  - `get_selection()` / `get_open_files()`: what the user is looking at
+- **Scene format:** structured JSON (nodes, groups, edges, animated steps, `file:line` anchors)
+  that *our* renderer (a WKWebView canvas) draws. That keeps diagrams consistent, on-theme, safe
+  to render and saveable.
+  A sandboxed freeform-HTML mode is the fallback for unusual visuals.
+- Diagrams are saved per project/thread and can be replayed later.
+
+### 3.5 Sessions & context
+- Source of truth = **the provider's own session store** (`~/.codex/sessions`,
+  `~/.claude/projects/...`). We only store a *resume cursor* (the provider's session/thread id)
+  per thread in SQLite, which is how T3 Code does it. So a thread started in the app can also be
+  resumed from the terminal (`codex resume`, `claude --resume`), and the other way round.
+- *Later:* import existing terminal sessions for that folder into the app.
+- If resume fails, offer a fresh session seeded with a summary.
+- Show context-window usage and a **Compact** button (where the provider supports it).
+
+### 3.6 Usage limits
+- Per provider: 5-hour and weekly windows, % used, reset time. Best effort, kept in each
+  provider's adapter.
+
+### 3.7 Look & feel
+- Dark by default. Liquid Glass panels, a light theme, and several preset themes (accent +
+  editor color scheme). The diagram canvas follows the theme.
+
+## 4. Architecture
+
+```
+SwiftUI app (macOS 26+)
+  Home · FileTree · Editor (TextKit 2) · Chat · Canvas (WKWebView) · Settings/Themes
+        │  UniFFI-generated Swift bindings (async + callbacks for streaming)
+Rust core (static lib / xcframework)
+  ├─ providers/   ACP client (agent-client-protocol crate) + native adapters
+  ├─ mcp/         built-in "explain tools" MCP server → events to the UI
+  ├─ scene/       scene format types + validation
+  ├─ index/       tree-sitter parsing, symbols, file watching (notify)
+  ├─ vcs/         git via gix: clone, status, history, diff (later)
+  └─ store/       SQLite: projects, threads, resume cursors, scenes, usage snapshots
+```
+
+## 5. Milestones
+
+1. **Basics:** Xcode project + Cargo workspace + UniFFI bridge; home screen; local folder / clone;
+   file tree; native editor with tree-sitter highlighting; dark glass theme.
+2. **Agents:** Provider trait; Codex (app-server), Claude Code (headless CLI), agy (ACP); chat with
+   streaming, tool-call display, threads, resume cursors, permission levels, edit checkpoints.
+3. **Visuals:** MCP server, scene format, animated canvas, two-way diagram ↔ code linking,
+   selection-aware questions.
+4. **Polish:** usage limits, context meter, compaction, run/output panel, themes, DMG packaging,
+   auto-update (Sparkle).
+5. **Later:** OpenCode, git commit comparison, importing terminal sessions, domain animation
+   templates (networking, crypto, DB queries, …).
+
+## 6. Open questions
+- See the latest chat.
