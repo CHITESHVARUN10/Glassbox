@@ -125,6 +125,9 @@ struct DiagramCard: View {
         let scale = min(1, available / layout.width, maxHeight / layout.height)
         VStack(alignment: .leading, spacing: 10) {
             DiagramHeader(layout: layout, source: source, player: player, onExpand: openDiagram.map { opener in { opener.open(layout, source) } })
+            if layout.scenarios.count > 1 {
+                ScenarioPicker(layout: layout, player: player)
+            }
             DiagramCanvas(
                 layout: layout,
                 player: player,
@@ -135,13 +138,27 @@ struct DiagramCard: View {
             .scaleEffect(scale, anchor: .topLeading)
             .frame(width: layout.width * scale, height: layout.height * scale, alignment: .topLeading)
             .frame(maxWidth: .infinity)
-            if let step = player.current {
+            if layout.kind == .state, layout.initial != nil {
+                StateMachineBar(layout: layout, player: player)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.primary.opacity(0.04), in: .rect(cornerRadius: 9))
+            }
+            if player.quiz != nil {
+                if let step = player.current {
+                    StepCaption(step: step, index: player.index ?? 0, count: player.steps.count)
+                }
+                QuizPrompt(player: player)
+            } else if let step = player.current {
                 StepCaption(step: step, index: player.index ?? 0, count: player.steps.count)
-            } else if let caption = layout.caption {
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                if let caption = layout.caption {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                InteractionHint(layout: layout)
             }
         }
         .padding(12)
@@ -155,6 +172,7 @@ struct DiagramCard: View {
     }
 
     private func select(_ node: DiagramNode) {
+        if handleInteraction(node, layout: layout, player: player) { return }
         if let code = node.code, !code.isHistorical {
             openURL(code.fileReference.url)
         }
@@ -186,6 +204,12 @@ struct DiagramHeader: View {
                 PlaybackControls(player: player)
             }
             Menu {
+                if player.canQuiz {
+                    Button("Quiz Me", systemImage: "graduationcap") { player.startQuiz() }
+                }
+                if layout.kind == .state, let initial = layout.initial {
+                    Button("Step Through It", systemImage: "hand.tap") { player.startSimulation(at: initial) }
+                }
                 Button("Copy Diagram Source", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(source, forType: .string)
@@ -359,6 +383,14 @@ struct DiagramPresentation: Identifiable {
     let layout: DiagramLayout
     let source: String
     var autoplay = false
+    /// Development: start the canvas doing something (`--quiz`, `--simulate`, `--scenario N`).
+    var interaction: DiagramStartInteraction?
+}
+
+enum DiagramStartInteraction {
+    case quiz
+    case simulate
+    case scenario(Int)
 }
 
 /// The explain canvas: the diagram fills the main area with a walkthrough column beside it
@@ -374,6 +406,8 @@ struct DiagramPanel: View {
     @Environment(ThemeStore.self) private var themeStore
     @State private var player = DiagramPlayer()
     @State private var zoom: CGFloat = 1
+    /// The zoom when a pinch began.
+    @State private var pinchBase: CGFloat?
     @State private var selectedNode: String?
 
     var body: some View {
@@ -424,7 +458,19 @@ struct DiagramPanel: View {
                 try? await Task.sleep(for: .seconds(1.2))
                 player.play()
             }
+            switch presentation.interaction {
+            case .quiz: player.startQuiz()
+            case .simulate:
+                if let initial = layout.initial { player.startSimulation(at: initial) }
+            case .scenario(let index): player.choose(scenario: index, in: layout)
+            case nil: break
+            }
         }
+    }
+
+    /// Room kept under the diagram for the state machine bar.
+    private var reservedBottom: CGFloat {
+        layout.kind == .state && layout.initial != nil ? 60 : 0
     }
 
     private var canvas: some View {
@@ -432,7 +478,7 @@ struct DiagramPanel: View {
             let fit = min(
                 2.2,
                 (proxy.size.width - 48) / layout.width,
-                (proxy.size.height - 48) / layout.height
+                (proxy.size.height - 48 - reservedBottom) / layout.height
             )
             let scale = max(0.3, fit * zoom)
             ScrollView([.horizontal, .vertical]) {
@@ -445,10 +491,20 @@ struct DiagramPanel: View {
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: layout.width * scale, height: layout.height * scale, alignment: .topLeading)
                 .padding(24)
+                .padding(.bottom, reservedBottom)
                 .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
             }
             .scrollIndicators(.automatic)
         }
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { value in
+                    let base = pinchBase ?? zoom
+                    pinchBase = base
+                    zoom = min(3, max(0.4, base * value.magnification))
+                }
+                .onEnded { _ in pinchBase = nil }
+        )
         .onGeometryChange(for: Double.self) { proxy in
             // Quarter steps, so resizing doesn't re-lay out on every frame.
             let size = proxy.size
@@ -460,6 +516,18 @@ struct DiagramPanel: View {
         .overlay(alignment: .bottomTrailing) { zoomControls.padding(12) }
         .overlay(alignment: .bottomLeading) {
             if layout.hasChanges { ChangeLegend().padding(12) }
+        }
+        .overlay(alignment: .bottom) {
+            if layout.kind == .state, layout.initial != nil {
+                StateMachineBar(layout: layout, player: player)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: 620)
+                    .glassSurface(in: .capsule)
+                    .padding(.bottom, 12)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 132)
+            }
         }
     }
 
@@ -476,6 +544,7 @@ struct DiagramPanel: View {
     }
 
     private func select(_ node: DiagramNode) {
+        if handleInteraction(node, layout: layout, player: player) { return }
         selectedNode = node.id
         if let step = player.steps.firstIndex(where: { $0.nodes.contains(node.id) }) {
             player.go(to: step)
@@ -504,7 +573,9 @@ struct DiagramPanel: View {
     /// Narrow windows: the current step floats over the bottom of the canvas.
     private var compactSteps: some View {
         Group {
-            if let step = player.current {
+            if player.quiz != nil {
+                QuizPrompt(player: player)
+            } else if let step = player.current {
                 StepCaption(step: step, index: player.index ?? 0, count: player.steps.count)
             } else {
                 Text("Press play to walk through the flow.")
@@ -538,6 +609,16 @@ private struct DiagramWalkthrough: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    InteractionHint(layout: layout)
+                    if layout.scenarios.count > 1 {
+                        ScenarioPicker(layout: layout, player: player)
+                        if let detail = layout.scenarios[player.scenario].detail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     if player.steps.isEmpty {
                         nodeList
                     } else {
@@ -547,13 +628,22 @@ private struct DiagramWalkthrough: View {
                                 .foregroundStyle(.secondary)
                                 .textCase(.uppercase)
                             Spacer()
+                            if player.quiz == nil && player.canQuiz {
+                                Button("Quiz Me", systemImage: "graduationcap", action: player.startQuiz)
+                                    .buttonStyle(.borderless)
+                                    .font(.caption.weight(.medium))
+                                    .help("Guess which part acts at each step")
+                            }
                             if player.index == nil {
                                 Button("Play", systemImage: "play.fill", action: player.play)
                                     .buttonStyle(.borderless)
                                     .font(.caption.weight(.medium))
                             }
                         }
-                        ForEach(Array(player.steps.enumerated()), id: \.offset) { index, step in
+                        QuizPrompt(player: player)
+                        // During a quiz the steps ahead stay hidden.
+                        let visible = player.quiz == nil ? player.steps.count : (player.index ?? 0) + 1
+                        ForEach(Array(player.steps.prefix(visible).enumerated()), id: \.offset) { index, step in
                             StepCard(
                                 step: step,
                                 index: index,

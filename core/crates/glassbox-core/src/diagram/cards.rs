@@ -55,21 +55,11 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         .max(360.0);
     card_w = (total_w - (columns as f64 - 1.0) * GAP) / columns as f64;
 
-    let mut nodes = vec![NodeLayout {
-        id: header.id.clone(),
-        label: header.label.clone(),
-        detail: header.detail.clone(),
-        icon: header.icon.clone(),
-        color: header.color.clone(),
-        shape: NodeShape::Header,
-        code: header.code.clone(),
-        x: 0.0,
-        y: 0.0,
-        width: total_w,
-        height: header_h,
-        rank: 0,
-        change: None,
-    }];
+    let mut nodes = vec![NodeLayout::new(
+        header,
+        NodeShape::Header,
+        (0.0, 0.0, total_w, header_h),
+    )];
     let mut guides = Vec::new();
     if children.is_empty() {
         return finish(spec, nodes, guides);
@@ -86,22 +76,18 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
             columns
         };
         let indent = (columns - in_row) as f64 * (card_w + GAP) / 2.0;
-        let node = &spec.nodes[i];
-        nodes.push(NodeLayout {
-            id: node.id.clone(),
-            label: node.label.clone(),
-            detail: node.detail.clone(),
-            icon: node.icon.clone(),
-            color: node.color.clone(),
-            shape: NodeShape::Card,
-            code: node.code.clone(),
-            x: indent + col as f64 * (card_w + GAP),
-            y: cards_top + row as f64 * (card_h + GAP),
-            width: card_w,
-            height: card_h,
-            rank: 1 + k as u32,
-            change: None,
-        });
+        let mut card = NodeLayout::new(
+            &spec.nodes[i],
+            NodeShape::Card,
+            (
+                indent + col as f64 * (card_w + GAP),
+                cards_top + row as f64 * (card_h + GAP),
+                card_w,
+                card_h,
+            ),
+        );
+        card.rank = 1 + k as u32;
+        nodes.push(card);
     }
 
     // The bracket: a stem from the header, a bar, and a drop to each card of the first row.
@@ -135,17 +121,8 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
 
 fn finish(spec: &Spec, nodes: Vec<NodeLayout>, guides: Vec<GuideLayout>) -> DiagramLayout {
     DiagramLayout {
-        kind: DiagramKind::Cards,
-        title: spec.title.clone(),
-        caption: spec.caption.clone(),
-        width: 0.0,
-        height: 0.0,
         nodes,
-        edges: Vec::new(),
-        groups: Vec::new(),
         guides,
-        steps: Vec::new(),
-        has_authored_steps: false,
-        is_compare: false,
+        ..DiagramLayout::empty(DiagramKind::Cards, spec)
     }
 }

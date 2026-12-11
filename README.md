@@ -13,8 +13,8 @@ have: Codex, Claude Code, Antigravity and OpenCode.
 > edit code with syntax highlighting, and chat about it with Codex, Claude Code, Antigravity or
 > OpenCode: streaming answers,
 > clickable `path:line` references, selection-aware questions, sticky sessions, permission levels,
-> usage limits and context meter. Answers include **animated diagrams** (flows and loops,
-> flowcharts, sequence diagrams, topic cards) that open large in the explain canvas, play step by
+> usage limits and context meter. Answers include **animated, interactive diagrams** (flows,
+> sequence diagrams, state machines, layer stacks, timelines, mind maps, topic cards) that open large in the explain canvas, play step by
 > step and link both ways to the code. Agents can point at code and open diagrams themselves
 > through Glassbox's MCP tools, every agent edit can be reviewed and reverted, and a run panel runs
 > commands in the project. Compare two git versions side by side, continue chats you started in
@@ -47,6 +47,15 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   canvas** with a walkthrough beside it: each step's explanation and its actual code. Playing it
   highlights each step's code, clicking a box jumps to its code, and moving the cursor lights up
   the box for that code. Show the editor under the diagram with the **Code** toggle.
+- **Seven diagram kinds:** the agent picks the picture that fits the question. **State
+  machines** you click through event by event (with undo), **layer stacks** that wrap a packet
+  in each layer's header on the way down and unwrap it on the way up, **timelines** with a time
+  axis, lanes and a playhead you scrub by hovering, **mind maps** whose branches fold and unfold,
+  plus flows, sequence diagrams and topic cards.
+- **Interact, don't just watch:** hovering a box highlights its neighbours, a diagram can offer
+  **scenarios** (alternative walkthroughs such as "cache hit" vs "cache miss") to switch between,
+  and **Quiz Me** hides what comes next and asks you to click the box the next step reaches.
+  Pinch to zoom in the canvas.
 - **Domain templates:** nodes take a `role` (client, server, database, cache, queue, gateway,
   load balancer, key, hash, certificate, router, …) that picks a fitting icon, shape and color.
   Steps can carry a **packet** (`payload` → `result`) with an effect (encrypt, decrypt, hash,
@@ -90,7 +99,8 @@ SwiftUI app (macOS 26+)
         │  UniFFI (Swift ⇄ Rust)
 Rust core
   ├─ providers   Codex app-server · Claude Code (headless) · agy and OpenCode (ACP)
-  ├─ diagram     scene format: lenient parsing, layered layout, orthogonal edge routing
+  ├─ diagram     scene format: lenient parsing; flow, sequence, state, layers, timeline,
+  │              radial and cards layouts; orthogonal edge routing
   ├─ index       tree-sitter parsing, symbols, file watching
   ├─ vcs         git (clone, history, diff)
   └─ store       SQLite: projects, threads, session cursors, diagrams
@@ -137,7 +147,8 @@ After changing Rust code, run `make core` (or `make core-debug` for faster build
 in Xcode. For development you can open a project directly:
 `open frontend/build/DerivedData/Build/Products/Debug/Glassbox.app --args --open ~/code/app --file src/main.rs`.
 Add `--ask "How does startup work?" --provider claude_code --model haiku` (or `codex` / `antigravity` / `opencode`, any model id, plus `--effort low`) to start a chat, and `--preview` to render a Markdown `--file`.
-`--canvas` opens the first diagram in that file in the canvas (`--play` plays it), and `--settings`
+`--canvas` opens the first diagram in that file in the canvas (`--play` plays it, `--quiz` starts
+a quiz, `--simulate` steps through a state machine, `--scenario N` plays scenario N), and `--settings`
 (with `--settings-section typography`) opens Settings. `--level explain|ask|auto_edit|full_access`
 sets the chat's permission level, `--run "<command>"` runs a command in the run panel, and
 `--review` opens the latest checkpoint's changes. `--compare <sha> [--to <sha>] [--focus "login"]`
@@ -175,7 +186,8 @@ docs/VISION.md                product vision and design
 4. ✅ **Polish:** edit checkpoints + revert, command rules, run panel, Glassbox MCP server, DMG
    (auto-update waits for Developer ID signing)
 5. ✅ **More:** OpenCode, git version comparison with side-by-side diagrams, continuing terminal
-   sessions, domain animation templates (networking, crypto, databases)
+   sessions, domain animation templates (networking, crypto, databases), state machine, layer,
+   timeline and mind map diagrams with scenarios, simulation and quizzes
 
 ## License
 

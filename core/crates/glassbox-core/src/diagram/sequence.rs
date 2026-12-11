@@ -60,20 +60,19 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         .nodes
         .iter()
         .enumerate()
-        .map(|(i, node)| NodeLayout {
-            id: node.id.clone(),
-            label: node.label.clone(),
-            detail: node.detail.clone(),
-            icon: node.icon.clone(),
-            color: node.color.clone(),
-            shape: NodeShape::Participant,
-            code: node.code.clone(),
-            x: center[i] - sizes[i].0 / 2.0,
-            y: head_h - sizes[i].1,
-            width: sizes[i].0,
-            height: sizes[i].1,
-            rank: i as u32,
-            change: None,
+        .map(|(i, node)| {
+            let mut layout = NodeLayout::new(
+                node,
+                NodeShape::Participant,
+                (
+                    center[i] - sizes[i].0 / 2.0,
+                    head_h - sizes[i].1,
+                    sizes[i].0,
+                    sizes[i].1,
+                ),
+            );
+            layout.rank = i as u32;
+            layout
         })
         .collect();
 
@@ -119,6 +118,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
             arrow_end: true,
             rank: i as u32,
             change: None,
+            curved: false,
         });
     }
     let bottom = y + 8.0;
@@ -131,17 +131,9 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         .collect();
 
     DiagramLayout {
-        kind: DiagramKind::Sequence,
-        title: spec.title.clone(),
-        caption: spec.caption.clone(),
-        width: 0.0,
-        height: 0.0,
         nodes,
         edges,
-        groups: Vec::new(),
         guides,
-        steps: Vec::new(),
-        has_authored_steps: false,
-        is_compare: false,
+        ..DiagramLayout::empty(DiagramKind::Sequence, spec)
     }
 }

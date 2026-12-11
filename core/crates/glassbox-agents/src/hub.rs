@@ -1006,7 +1006,15 @@ impl Inner {
                 match glassbox_core::diagram::layout(&source) {
                     Ok(layout) => {
                         let kind = format!("{:?}", layout.kind).to_lowercase();
-                        let steps = if layout.has_authored_steps {
+                        let steps = if !layout.scenarios.is_empty() {
+                            let names: Vec<&str> =
+                                layout.scenarios.iter().map(|s| s.name.as_str()).collect();
+                            format!(
+                                "{} scenarios ({})",
+                                layout.scenarios.len(),
+                                names.join(", ")
+                            )
+                        } else if layout.has_authored_steps {
                             format!("{} steps", layout.steps.len())
                         } else {
                             format!("{} steps (generated from the edges)", layout.steps.len())

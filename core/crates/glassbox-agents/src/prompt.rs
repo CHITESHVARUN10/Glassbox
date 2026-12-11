@@ -45,10 +45,35 @@ roughly 3-12 nodes each, and never repeat a diagram as ASCII art. Example:
  \"steps\": [{\"title\": \"The browser posts the form\", \"edges\": [\"client->api\"], \"code\": \"src/server.rs:20-28\"}]}
 ```
 
-- `layout`: \"flow\" (default: boxes and arrows; loops and back edges are fine), \"sequence\" \
-(`nodes` are participants left to right, `edges` are messages in time order) or \"cards\" (the \
-first node is the topic and the rest are subtopic cards with an icon and a one-line `detail`; no \
-edges needed).
+- Choose the layout from what the question is about; the example above is only one kind, and \
+answers read best when the picture matches the idea. How parts connect or a request's path: \
+flow. Who calls whom, in order: sequence. States and the events between them: state. A stack of \
+layers: layers. Timing, order or durations: timeline. What a concept is made of, or an overview \
+of an area: mindmap. Don't reach for flow by habit: if the question is \"what is\", \"when\", \"what \
+states\" or \"which layers\", flow is the wrong picture. Shorthand examples:
+  {\"layout\": \"mindmap\", \"title\": \"Auth\", \"nodes\": [\"Auth\", \"Passwords\", \"Hashing\", \"One-time codes\"], \
+\"edges\": [\"Auth -> Passwords\", \"Passwords -> Hashing\", \"Auth -> One-time codes\"]}
+  {\"layout\": \"state\", \"initial\": \"idle\", \"nodes\": [\"idle\", \"loading\", \"ready\", {\"id\": \"failed\", \"final\": true}], \
+\"edges\": [\"idle -> loading: fetch()\", \"loading -> ready: 200\", \"loading -> failed: error\"]}
+- `layout` values:
+  - \"flow\" (default): boxes and arrows for architecture, request/data flows and decision \
+logic; loops and back edges are fine.
+  - \"sequence\": `nodes` are participants left to right, `edges` are messages in time order \
+(protocols, handshakes, calls between services).
+  - \"state\": a state machine (connection, order, UI or parser states, lifecycles). Nodes are \
+states, edge labels are the events that move between them; set top-level \"initial\" to the \
+first state's id and `\"final\": true` on end states. The reader can click through events.
+  - \"layers\": a stack, top to bottom (network stack, middleware, OS/runtime layers, \
+architecture tiers). Give each layer a `header` (e.g. \"TCP\") and Glassbox shows a packet \
+being wrapped on the way down and unwrapped on the way up.
+  - \"timeline\": when things happen and how long they take (request waterfalls, traces, \
+startup phases, retries with backoff, event histories). Nodes take `start` and `end` (or \
+`duration`), an instant takes only `start`, `lane` puts nodes on a shared row, and top-level \
+`unit` names the time unit (\"ms\"). Nodes with only a `duration` follow each other.
+  - \"mindmap\": a concept with its parts radiating out (the first node is the topic; edges form \
+the branches, any extra edge is drawn as a dashed cross-link). Good for \"what is X\" questions.
+  - \"cards\": a quick overview: the first node is the topic and the rest are cards with an icon \
+and a one-line `detail`; no edges needed.
 - `direction`: \"down\" (default) or \"right\". `shape`: box, pill (start/end), diamond (a decision: \
 phrase it as a question and label its outgoing edges, e.g. Yes/No), circle, database.
 - `color`: blue, green, orange, red, purple, teal, pink, yellow or gray. Use color to carry \
@@ -60,6 +85,10 @@ Glassbox links nodes to the editor and highlights that code while the flow plays
 whenever a node maps to code in this project.
 - `steps` (optional): the order to play the flow; each step highlights its `nodes` and `edges` \
 (written \"from->to\") and can say more in `detail`. Without steps, edges play in order.
+- `scenarios` (optional): when the same diagram plays out differently (cache hit vs miss, valid \
+vs expired token, success vs retry), give named alternative walkthroughs instead of top-level \
+`steps`: [{\"name\": \"Cache hit\", \"steps\": [...]}, {\"name\": \"Cache miss\", \"steps\": [...]}]. \
+The reader switches between them.
 - Domain templates: give a node a `role` and Glassbox picks a fitting icon, shape and color: \
 user, client, mobile, server, api, function, worker, auth, gateway, load-balancer, router, firewall, \
 dns, cdn, socket, database, cache, queue, storage, index, file, key, cert, cipher, hash, signature, \
@@ -223,6 +252,32 @@ mod tests {
         assert_eq!(layout.nodes.len(), 4);
         assert_eq!(layout.steps.len(), 1);
         assert_eq!(layout.steps[0].code.as_ref().unwrap().path, "src/server.rs");
+    }
+
+    #[test]
+    fn shorthand_layout_examples_parse() {
+        use glassbox_core::diagram::DiagramKind;
+        let examples: Vec<&str> = GLASSBOX_INSTRUCTIONS
+            .lines()
+            .filter(|l| l.trim_start().starts_with("{\"layout\""))
+            .collect();
+        assert_eq!(examples.len(), 2);
+        // Each example continues on the next line.
+        let full = |first: &str| {
+            let start = GLASSBOX_INSTRUCTIONS.find(first).unwrap();
+            let rest = &GLASSBOX_INSTRUCTIONS[start..];
+            let end = rest.find("]}").unwrap() + 2;
+            rest[..end].to_owned()
+        };
+        let kinds: Vec<DiagramKind> = examples
+            .iter()
+            .map(|e| {
+                glassbox_core::diagram::layout(&full(e.trim()))
+                    .unwrap()
+                    .kind
+            })
+            .collect();
+        assert_eq!(kinds, [DiagramKind::Radial, DiagramKind::State]);
     }
 
     #[test]

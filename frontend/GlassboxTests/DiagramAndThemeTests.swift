@@ -121,6 +121,102 @@ import Testing
         #expect(DiagramEffect.drop.transforms == false)
     }
 
+    private func ready(_ source: String) throws -> DiagramLayout {
+        guard case .ready(let layout) = layoutDiagram(source: source) else {
+            throw CancellationError()
+        }
+        return layout
+    }
+
+    @Test func layersWrapThePacketOnTheWayDownAndUnwrapOnTheWayUp() throws {
+        let layout = try ready("""
+        {"layout": "layers", "nodes": [{"id": "app", "header": "HTTP"}, {"id": "tcp", "header": "TCP"}, {"id": "ip", "header": "IP"}],
+         "steps": [{"title": "a", "nodes": ["app"]}, {"title": "b", "nodes": ["tcp"]}, {"title": "c", "nodes": ["ip"]},
+                   {"title": "d", "nodes": ["tcp"]}, {"title": "e", "nodes": ["app"]}]}
+        """)
+        let headers = { (index: Int) in layout.packetSegments(steps: layout.steps, through: index).map(\.text) }
+        #expect(headers(0) == ["HTTP"])
+        #expect(headers(2) == ["IP", "TCP", "HTTP"])
+        // Back up the stack: IP is still on (the walkthrough never returned to it), TCP comes off.
+        #expect(headers(3) == ["IP", "HTTP"])
+        #expect(headers(4) == ["IP"])
+    }
+
+    @Test func foldedBranchesHideEverythingUnderThem() throws {
+        let layout = try ready("""
+        {"layout": "mindmap", "nodes": ["Root", "A", "A1", "A2", "B"], "edges": ["Root -> A", "A -> A1", "A1 -> A2", "Root -> B"]}
+        """)
+        #expect(layout.childCount(of: "a") == 1)
+        #expect(layout.hiddenNodes(collapsed: ["a"]) == ["a1", "a2"])
+        #expect(layout.hiddenNodes(collapsed: []).isEmpty)
+    }
+
+    @Test func timelineAxisMapsTimes() throws {
+        let layout = try ready("""
+        {"layout": "timeline", "unit": "ms", "nodes": [{"id": "a", "start": 0, "end": 100}, {"id": "b", "start": 50, "end": 200}]}
+        """)
+        let axis = try #require(layout.axis)
+        #expect(abs(axis.time(at: axis.x(at: 120)) - 120) < 0.001)
+        #expect(axis.format(120) == "120 ms")
+        #expect(layout.nodes(activeAt: 75) == ["a", "b"])
+        #expect(layout.nodes(activeAt: 150) == ["b"])
+    }
+
+    @Test func stateMachinesStepThroughTransitions() throws {
+        let layout = try ready("""
+        {"layout": "state", "initial": "idle", "nodes": ["idle", "busy"], "edges": ["idle -> busy: start", "busy -> idle: done"]}
+        """)
+        let player = DiagramPlayer()
+        player.startSimulation(at: try #require(layout.initial))
+        #expect(player.simulatedState == "idle")
+        let start = try #require(layout.transitions(from: "idle").first)
+        #expect(start.label == "start")
+        player.take(start)
+        #expect(player.simulatedState == "busy")
+        // A transition from another state is ignored.
+        player.take(start)
+        #expect(player.simulatedState == "busy")
+        player.undoTransition()
+        #expect(player.simulatedState == "idle" && player.trail.isEmpty)
+        player.stopSimulation()
+        #expect(!player.isSimulating)
+    }
+
+    @Test func quizCountsFirstTryGuesses() {
+        let player = DiagramPlayer()
+        player.steps = [
+            DiagramStep(title: "1", detail: nil, nodes: ["a"], edges: [], code: nil, payload: nil, result: nil, effect: nil),
+            DiagramStep(title: "2", detail: nil, nodes: ["a", "b"], edges: [], code: nil, payload: nil, result: nil, effect: nil),
+            DiagramStep(title: "3", detail: nil, nodes: ["c"], edges: [], code: nil, payload: nil, result: nil, effect: nil),
+        ]
+        player.startQuiz()
+        #expect(player.index == 0)
+        // Step 2 brings in b (a was already there).
+        #expect(player.expectedGuess == ["b"])
+        #expect(!player.guess("a"))
+        #expect(player.quiz?.misses == 1)
+        #expect(player.guess("b"))
+        #expect(player.index == 1)
+        #expect(player.guess("c"))
+        #expect(player.quiz == DiagramPlayer.Quiz(firstTry: 1, asked: 2, misses: 0, wrongGuess: nil, finished: true))
+        player.endQuiz()
+        #expect(player.quiz == nil && !player.isActive)
+    }
+
+    @Test func scenariosSwapTheWalkthrough() throws {
+        let layout = try ready("""
+        {"nodes": ["A", "B", "C"], "edges": ["A -> B", "B -> C", "A -> C"],
+         "scenarios": [{"name": "Long", "steps": [{"title": "x", "edges": ["A->B"]}, {"title": "y", "edges": ["B->C"]}]},
+                       {"name": "Short", "steps": [{"title": "z", "edges": ["A->C"]}]}]}
+        """)
+        #expect(layout.scenarios.map(\.name) == ["Long", "Short"])
+        let player = DiagramPlayer()
+        player.steps = layout.steps
+        #expect(player.steps.count == 2)
+        player.choose(scenario: 1, in: layout)
+        #expect(player.scenario == 1 && player.steps.map(\.title) == ["z"] && player.isPlaying)
+    }
+
     @Test func paletteAndSymbols() {
         #expect(DiagramPalette.color("blue", isDark: true) != nil)
         #expect(DiagramPalette.color("#FF8800", isDark: false) != nil)

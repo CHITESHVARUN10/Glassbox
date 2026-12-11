@@ -97,7 +97,8 @@ Rule: for each provider, use the **richest officially supported** integration; o
   that *our* renderer draws. That keeps diagrams consistent, on-theme, safe to render and
   saveable. *As built (milestone 3):* agents write it as a ```` ```glassbox ```` fenced block in
   their answer, so it works with every provider and is saved with the transcript; the Rust core
-  parses it leniently and computes the layout (layered flow with side-lane loops, sequence, cards);
+  parses it leniently and computes the layout (layered flow with side-lane loops, sequence, cards,
+  state machines, layer stacks, timelines on a time axis, radial mind maps);
   SwiftUI draws and animates it natively rather than in a WKWebView.
   A sandboxed freeform-HTML mode is the fallback for unusual visuals.
 - Diagrams are saved per project/thread and can be replayed later.
@@ -163,6 +164,12 @@ Rust core (static lib / xcframework)
    templates: node `role` presets (client, server, database, cache, queue, key, hash, router, …)
    and step packets (`payload` → `result`) with 19 animated effects (encrypt, hash, sign, verify,
    compress, fragment, reassemble, drop, retry, query, cache hit/miss, ack, broadcast, …).
+   Then **diagram variety and interaction**: `state`, `layers`, `timeline` and `mindmap` layouts
+   (the prompt tells agents to pick the picture that fits the question); clickable state-machine
+   simulation; layer stacks that wrap and unwrap a packet; timelines with lanes, ticks and a
+   hover-scrubbed playhead; mind maps with colored, foldable branches; `scenarios` (alternative
+   walkthroughs of one diagram); hover-to-highlight neighbours; and a Quiz Me mode that asks the
+   reader to predict each next step.
 
 ## 6. Open questions
 - See the latest chat.

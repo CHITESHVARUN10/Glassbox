@@ -13,6 +13,10 @@ pub enum DiagramKind {
     Flow,
     Cards,
     Sequence,
+    State,
+    Layers,
+    Timeline,
+    Radial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -25,6 +29,51 @@ pub enum DiagramNodeShape {
     Card,
     Header,
     Participant,
+    State,
+    FinalState,
+    Initial,
+    Layer,
+    Span,
+    Event,
+    Topic,
+    Branch,
+}
+
+/// What a free-standing text label is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiagramLabelStyle {
+    Tick,
+    Lane,
+    Note,
+}
+
+/// Text on the canvas on its own: axis ticks, lane names.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DiagramTextLabel {
+    pub text: String,
+    pub at: DiagramPoint,
+    pub align: DiagramLabelAlign,
+    pub style: DiagramLabelStyle,
+}
+
+/// A timeline's axis: `t0…t1` maps to `x0…x1`.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DiagramTimeAxis {
+    pub x0: f64,
+    pub x1: f64,
+    pub t0: f64,
+    pub t1: f64,
+    pub top: f64,
+    pub bottom: f64,
+    pub unit: Option<String>,
+}
+
+/// A named alternative walkthrough.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DiagramScenario {
+    pub name: String,
+    pub detail: Option<String>,
+    pub steps: Vec<DiagramStep>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -90,6 +139,15 @@ pub struct DiagramNode {
     pub height: f64,
     pub rank: u32,
     pub change: Option<DiagramChange>,
+    /// A layer's protocol header.
+    pub header: Option<String>,
+    /// A timeline span's or event's time.
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    /// The node this one branches from (mind maps).
+    pub parent: Option<String>,
+    /// Draws no text of its own (a separate label holds it).
+    pub compact: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -107,6 +165,8 @@ pub struct DiagramEdge {
     pub arrow_end: bool,
     pub rank: u32,
     pub change: Option<DiagramChange>,
+    /// A smooth curve between the end points.
+    pub curved: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -155,9 +215,16 @@ pub struct DiagramLayout {
     /// A compare diagram (two versions); lay it out again with
     /// [`layout_diagram_fitting`] when the viewport's shape changes.
     pub is_compare: bool,
+    pub labels: Vec<DiagramTextLabel>,
+    pub axis: Option<DiagramTimeAxis>,
+    /// A state machine's initial state.
+    pub initial: Option<String>,
+    pub scenarios: Vec<DiagramScenario>,
 }
 
 /// The result of laying out a diagram source.
+// Crosses the FFI once per layout, by value; boxing the layout would not survive UniFFI.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum DiagramOutcome {
     Ready {
@@ -223,6 +290,10 @@ impl From<core::DiagramLayout> for DiagramLayout {
                 core::DiagramKind::Flow => DiagramKind::Flow,
                 core::DiagramKind::Cards => DiagramKind::Cards,
                 core::DiagramKind::Sequence => DiagramKind::Sequence,
+                core::DiagramKind::State => DiagramKind::State,
+                core::DiagramKind::Layers => DiagramKind::Layers,
+                core::DiagramKind::Timeline => DiagramKind::Timeline,
+                core::DiagramKind::Radial => DiagramKind::Radial,
             },
             title: d.title,
             caption: d.caption,
@@ -246,6 +317,14 @@ impl From<core::DiagramLayout> for DiagramLayout {
                         core::NodeShape::Card => DiagramNodeShape::Card,
                         core::NodeShape::Header => DiagramNodeShape::Header,
                         core::NodeShape::Participant => DiagramNodeShape::Participant,
+                        core::NodeShape::State => DiagramNodeShape::State,
+                        core::NodeShape::FinalState => DiagramNodeShape::FinalState,
+                        core::NodeShape::Initial => DiagramNodeShape::Initial,
+                        core::NodeShape::Layer => DiagramNodeShape::Layer,
+                        core::NodeShape::Span => DiagramNodeShape::Span,
+                        core::NodeShape::Event => DiagramNodeShape::Event,
+                        core::NodeShape::Topic => DiagramNodeShape::Topic,
+                        core::NodeShape::Branch => DiagramNodeShape::Branch,
                     },
                     code: n.code.map(Into::into),
                     x: n.x,
@@ -254,6 +333,11 @@ impl From<core::DiagramLayout> for DiagramLayout {
                     height: n.height,
                     rank: n.rank,
                     change: n.change.map(change),
+                    header: n.header,
+                    start: n.start,
+                    end: n.end,
+                    parent: n.parent,
+                    compact: n.compact,
                 })
                 .collect(),
             edges: d
@@ -268,15 +352,12 @@ impl From<core::DiagramLayout> for DiagramLayout {
                     dashed: e.dashed,
                     points: e.points.into_iter().map(point).collect(),
                     label_at: e.label_at.map(point),
-                    label_align: match e.label_align {
-                        core::LabelAlign::Leading => DiagramLabelAlign::Leading,
-                        core::LabelAlign::Trailing => DiagramLabelAlign::Trailing,
-                        core::LabelAlign::Center => DiagramLabelAlign::Center,
-                    },
+                    label_align: align(e.label_align),
                     arrow_start: e.arrow_start,
                     arrow_end: e.arrow_end,
                     rank: e.rank,
                     change: e.change.map(change),
+                    curved: e.curved,
                 })
                 .collect(),
             groups: d
@@ -299,23 +380,64 @@ impl From<core::DiagramLayout> for DiagramLayout {
                     dashed: g.dashed,
                 })
                 .collect(),
-            steps: d
-                .steps
-                .into_iter()
-                .map(|s| DiagramStep {
-                    title: s.title,
-                    detail: s.detail,
-                    nodes: s.nodes,
-                    edges: s.edges,
-                    code: s.code.map(Into::into),
-                    payload: s.payload,
-                    result: s.result,
-                    effect: s.effect.map(effect),
-                })
-                .collect(),
+            steps: d.steps.into_iter().map(step).collect(),
             has_authored_steps: d.has_authored_steps,
             is_compare: d.is_compare,
+            labels: d
+                .labels
+                .into_iter()
+                .map(|l| DiagramTextLabel {
+                    text: l.text,
+                    at: point(l.at),
+                    align: align(l.align),
+                    style: match l.style {
+                        core::LabelStyle::Tick => DiagramLabelStyle::Tick,
+                        core::LabelStyle::Lane => DiagramLabelStyle::Lane,
+                        core::LabelStyle::Note => DiagramLabelStyle::Note,
+                    },
+                })
+                .collect(),
+            axis: d.axis.map(|a| DiagramTimeAxis {
+                x0: a.x0,
+                x1: a.x1,
+                t0: a.t0,
+                t1: a.t1,
+                top: a.top,
+                bottom: a.bottom,
+                unit: a.unit,
+            }),
+            initial: d.initial,
+            scenarios: d
+                .scenarios
+                .into_iter()
+                .map(|s| DiagramScenario {
+                    name: s.name,
+                    detail: s.detail,
+                    steps: s.steps.into_iter().map(step).collect(),
+                })
+                .collect(),
         }
+    }
+}
+
+fn step(s: core::DiagramStep) -> DiagramStep {
+    DiagramStep {
+        title: s.title,
+        detail: s.detail,
+        nodes: s.nodes,
+        edges: s.edges,
+        code: s.code.map(Into::into),
+        payload: s.payload,
+        result: s.result,
+        effect: s.effect.map(effect),
+    }
+}
+
+fn align(a: core::LabelAlign) -> DiagramLabelAlign {
+    match a {
+        core::LabelAlign::Leading => DiagramLabelAlign::Leading,
+        core::LabelAlign::Trailing => DiagramLabelAlign::Trailing,
+        core::LabelAlign::Center => DiagramLabelAlign::Center,
     }
 }
 

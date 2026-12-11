@@ -19,6 +19,7 @@ const MAX_STEPS: usize = 40;
 const MAX_LABEL: usize = 80;
 const MAX_DETAIL: usize = 180;
 const MAX_PAYLOAD: usize = 48;
+const MAX_SCENARIOS: usize = 6;
 
 /// A `file:line` reference attached to a node or step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,26 @@ pub(crate) struct NodeSpec {
     pub shape: NodeShape,
     pub code: Option<CodeAnchor>,
     pub change: Option<ChangeMark>,
+    /// Whether `shape` was written out (or implied by a role) rather than defaulted.
+    pub shape_set: bool,
+    /// Layers: the header this layer wraps around the data.
+    pub header: Option<String>,
+    /// Timelines: when the node starts and ends (or how long it lasts).
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    pub duration: Option<f64>,
+    /// Timelines: the row it sits on.
+    pub lane: Option<String>,
+    /// State machines.
+    pub initial: bool,
+    pub final_state: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ScenarioSpec {
+    pub name: String,
+    pub detail: Option<String>,
+    pub steps: Vec<StepSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +106,11 @@ pub(crate) struct StepSpec {
 pub(crate) struct Spec {
     pub kind: DiagramKind,
     pub direction: Direction,
+    /// Whether `direction` was written out.
+    pub direction_set: bool,
+    /// Timelines: the unit of `start`/`end` (e.g. "ms").
+    pub unit: Option<String>,
+    pub scenarios: Vec<ScenarioSpec>,
     pub title: Option<String>,
     pub caption: Option<String>,
     pub nodes: Vec<NodeSpec>,
@@ -136,10 +162,9 @@ impl Builder {
         let declared_kind = text(object, &["layout", "type", "kind", "style"])
             .map(|k| k.to_lowercase())
             .unwrap_or_default();
-        let direction = match text(object, &["direction", "dir", "orientation", "rankdir"])
-            .map(|d| d.to_lowercase())
-            .as_deref()
-        {
+        let declared_direction =
+            text(object, &["direction", "dir", "orientation", "rankdir"]).map(|d| d.to_lowercase());
+        let direction = match declared_direction.as_deref() {
             Some("right" | "lr" | "left-to-right" | "horizontal" | "row" | "rl") => {
                 Direction::Right
             }
@@ -217,6 +242,37 @@ impl Builder {
             .filter_map(step)
             .take(MAX_STEPS)
             .collect();
+        let scenarios: Vec<ScenarioSpec> =
+            array(object, &["scenarios", "paths", "cases", "what_if"])
+                .iter()
+                .filter_map(|value| {
+                    let Value::Object(scenario) = value else {
+                        return None;
+                    };
+                    let name = text(scenario, &["name", "title", "label"])?;
+                    Some(ScenarioSpec {
+                        name: clip(&name, 40),
+                        detail: text(scenario, &["detail", "description", "note"])
+                            .map(|s| clip(&s, MAX_DETAIL)),
+                        steps: array(scenario, &["steps", "flow", "sequence"])
+                            .iter()
+                            .filter_map(step)
+                            .take(MAX_STEPS)
+                            .collect(),
+                    })
+                })
+                .filter(|scenario| !scenario.steps.is_empty())
+                .take(MAX_SCENARIOS)
+                .collect();
+        // `"initial": "idle"` names a state machine's first state.
+        if let Some(initial) = text(
+            object,
+            &["initial", "initial_state", "start_state", "start"],
+        )
+        .and_then(|r| self.lookup(&r))
+        {
+            self.nodes[initial].initial = true;
+        }
 
         if self.nodes.is_empty() {
             return Err(DiagramError::Invalid(
@@ -225,16 +281,30 @@ impl Builder {
         }
 
         let shallow_root = shallow_tree_root(self.nodes.len(), &edges);
+        let declared_kind = declared_kind.replace(['_', ' '], "-");
+        let timed = self
+            .nodes
+            .iter()
+            .any(|n| n.start.is_some() || n.end.is_some() || n.duration.is_some());
         let kind = match declared_kind.as_str() {
             "sequence" | "sequence-diagram" | "sequencediagram" | "messages" => {
                 DiagramKind::Sequence
             }
             "cards" | "topics" | "overview" | "grid" => DiagramKind::Cards,
-            "tree" | "hierarchy" | "mindmap" | "mind-map" | "breakdown"
-                if shallow_root.is_some() =>
-            {
-                DiagramKind::Cards
+            "state" | "states" | "state-machine" | "statemachine" | "fsm" | "state-diagram"
+            | "lifecycle" => DiagramKind::State,
+            "layers" | "layer" | "stack" | "layered" | "osi" | "onion" | "tiers" => {
+                DiagramKind::Layers
             }
+            "timeline" | "waterfall" | "gantt" | "schedule" | "trace" | "time" => {
+                DiagramKind::Timeline
+            }
+            "radial" | "mindmap" | "mind-map" | "concept-map" | "concepts" | "map" => {
+                DiagramKind::Radial
+            }
+            "tree" | "hierarchy" | "breakdown" if shallow_root.is_some() => DiagramKind::Cards,
+            // Nodes with times on them only make sense on a timeline.
+            "" if timed => DiagramKind::Timeline,
             _ => DiagramKind::Flow,
         };
         let root = (kind == DiagramKind::Cards).then(|| shallow_root.unwrap_or(0));
@@ -242,6 +312,9 @@ impl Builder {
         Ok(Spec {
             kind,
             direction,
+            direction_set: declared_direction.is_some(),
+            unit: text(object, &["unit", "units", "time_unit"]).map(|u| clip(&u, 12)),
+            scenarios,
             title: text(object, &["title", "name", "heading"]).map(|s| clip(&s, 120)),
             caption: text(object, &["caption", "subtitle", "description", "footnote"])
                 .map(|s| clip(&s, 240)),
@@ -271,10 +344,11 @@ impl Builder {
         let role = node
             .and_then(|n| text(n, &["role", "kind", "type", "category"]))
             .and_then(|r| role_named(&r));
-        let shape = node
+        let explicit_shape = node
             .and_then(|n| text(n, &["shape"]))
             .map(|s| shape_named(&s))
-            .or(role.and_then(|r| r.shape))
+            .or(role.and_then(|r| r.shape));
+        let shape = explicit_shape
             // A flowchart question ("Goal achieved?") is a decision unless styled otherwise.
             .unwrap_or(if label.ends_with('?') {
                 NodeShape::Diamond
@@ -309,6 +383,21 @@ impl Builder {
             shape,
             code: node.and_then(code),
             change: node.and_then(change),
+            shape_set: explicit_shape.is_some(),
+            header: node
+                .and_then(|n| text(n, &["header", "protocol", "wraps", "adds"]))
+                .map(|s| clip(&s, 24)),
+            start: node.and_then(|n| number(n, &["start", "at", "from", "begin", "time", "t"])),
+            end: node.and_then(|n| number(n, &["end", "until", "to", "finish", "stop"])),
+            duration: node.and_then(|n| number(n, &["duration", "length", "took", "ms"])),
+            lane: node
+                .and_then(|n| text(n, &["lane", "row", "track", "thread", "actor"]))
+                .map(|s| clip(&s, 40)),
+            initial: node.is_some_and(|n| flag(n, &["initial", "start_state", "entry"])),
+            final_state: node.is_some_and(|n| {
+                flag(n, &["final", "terminal", "accepting", "end_state"])
+                    || text(n, &["shape"]).is_some_and(|s| s.eq_ignore_ascii_case("final"))
+            }),
         };
         let index = self.nodes.len();
         self.index.insert(id, index);
@@ -479,9 +568,18 @@ fn step(value: &Value) -> Option<StepSpec> {
 /// Steps with references resolved to layout ids. Without authored steps, one step per edge
 /// (flow, sequence) or per card.
 pub(crate) fn resolve_steps(spec: &Spec, layout: &DiagramLayout) -> Vec<DiagramStep> {
+    resolve_steps_from(spec, &spec.steps, layout)
+}
+
+/// [`resolve_steps`] for a given list of steps (a scenario's).
+pub(crate) fn resolve_steps_from(
+    spec: &Spec,
+    steps: &[StepSpec],
+    layout: &DiagramLayout,
+) -> Vec<DiagramStep> {
     let node_code = |i: usize| spec.nodes[i].code.clone();
     let label = |i: usize| spec.nodes[i].label.clone();
-    if spec.steps.is_empty() {
+    if steps.is_empty() {
         return match spec.kind {
             DiagramKind::Cards => (0..spec.nodes.len())
                 .filter(|&i| Some(i) != spec.root)
@@ -560,7 +658,7 @@ pub(crate) fn resolve_steps(spec: &Spec, layout: &DiagramLayout) -> Vec<DiagramS
             .position(|e| e.label.as_ref().is_some_and(|l| l.to_lowercase() == lower))
     };
 
-    spec.steps
+    steps
         .iter()
         .map(|step| {
             let mut nodes: Vec<usize> = step.nodes.iter().filter_map(|r| find_node(r)).collect();
@@ -620,7 +718,9 @@ fn shape_named(name: &str) -> NodeShape {
         "diamond" | "decision" | "condition" | "choice" | "rhombus" | "question" | "if" => {
             NodeShape::Diamond
         }
-        "circle" | "state" | "ellipse" | "oval" | "event" => NodeShape::Circle,
+        "circle" | "ellipse" | "oval" | "event" => NodeShape::Circle,
+        "state" => NodeShape::State,
+        "final" | "final-state" | "accept" => NodeShape::FinalState,
         "database" | "db" | "cylinder" | "store" | "storage" | "table" | "cache" => {
             NodeShape::Database
         }
@@ -851,6 +951,29 @@ pub(crate) fn role_named(name: &str) -> Option<Role> {
         "start" | "end" | "entry" | "exit" => role("play", Some(NodeShape::Pill), None),
         _ => None,
     }
+}
+
+/// A number, or a string starting with one ("120ms", "1.5 s").
+fn number(object: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
+    keys.iter()
+        .find_map(|k| match object.get(*k)? {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => {
+                let s = s.trim();
+                let end = s
+                    .char_indices()
+                    .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || (i == 0 && c == '-')))
+                    .map_or(s.len(), |(i, _)| i);
+                s[..end].parse().ok()
+            }
+            _ => None,
+        })
+        .filter(|v: &f64| v.is_finite())
+}
+
+fn flag(object: &Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|k| object.get(*k).and_then(Value::as_bool).unwrap_or(false))
 }
 
 fn color(object: &Map<String, Value>) -> Option<String> {

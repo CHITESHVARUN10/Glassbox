@@ -58,7 +58,21 @@ final class AppModel {
             if arguments.contains("--canvas"), let text = workspace?.activeDocument?.text,
                let source = DiagramFence.firstDiagram(in: text),
                case .ready(let layout) = DiagramCache.outcome(for: source) {
-                workspace?.diagram = DiagramPresentation(layout: layout, source: source, autoplay: arguments.contains("--play"))
+                let interaction: DiagramStartInteraction? = if arguments.contains("--quiz") {
+                    .quiz
+                } else if arguments.contains("--simulate") {
+                    .simulate
+                } else if let scenario = value(after: "--scenario").flatMap(Int.init) {
+                    .scenario(scenario)
+                } else {
+                    nil
+                }
+                workspace?.diagram = DiagramPresentation(
+                    layout: layout,
+                    source: source,
+                    autoplay: arguments.contains("--play"),
+                    interaction: interaction
+                )
             }
         }
         // `--review` opens the latest checkpoint of the most recent chat for review.

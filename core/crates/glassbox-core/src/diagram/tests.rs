@@ -365,3 +365,172 @@ fn domain_roles_and_packet_effects() {
     assert_eq!(d.edges[1].change, Some(ChangeMark::Added));
     assert_eq!(d.edges[0].change, None);
 }
+
+/// Nodes inside the canvas and not overlapping (for layouts whose edges may be curved).
+fn assert_nodes_fit(d: &DiagramLayout) {
+    for (i, a) in d.nodes.iter().enumerate() {
+        assert!(a.x >= 0.0 && a.y >= 0.0, "{} off canvas", a.id);
+        assert!(
+            a.right() <= d.width + 0.5 && a.bottom() <= d.height + 0.5,
+            "{} off canvas",
+            a.id
+        );
+        for b in &d.nodes[i + 1..] {
+            let overlap =
+                a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+            assert!(!overlap, "{} overlaps {}", a.id, b.id);
+        }
+    }
+}
+
+#[test]
+fn state_machines_get_a_start_marker_and_a_tour() {
+    let d = layout(
+        r#"{"type": "state machine", "title": "Connection",
+          "initial": "idle",
+          "nodes": [{"id": "closed", "final": true}, {"id": "idle"}, {"id": "open"}, {"id": "retry", "label": "Retry?"}],
+          "edges": ["idle -> open: connect", "open -> idle: drop", "open -> closed: close", "idle -> retry: fail"]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.kind, DiagramKind::State);
+    assert_eq!(d.initial.as_deref(), Some("idle"));
+    assert_eq!(node(&d, "idle").shape, NodeShape::State);
+    assert_eq!(node(&d, "closed").shape, NodeShape::FinalState);
+    assert_eq!(node(&d, "retry").shape, NodeShape::Diamond);
+    let start = node(&d, state::START_ID);
+    assert_eq!(start.shape, NodeShape::Initial);
+    // The marker comes before the first state (across or down, whichever fits better).
+    let idle = node(&d, "idle");
+    assert!(start.x + start.width <= idle.x || start.y + start.height <= idle.y);
+    assert_eq!(d.edges.last().unwrap().to, "idle");
+    // The tour starts at the marker and takes every transition once.
+    assert_eq!(d.steps[0].title, "Start in idle");
+    assert_eq!(d.steps.len(), 5);
+    assert_eq!(d.steps[1].title, "connect");
+    assert!(!d.has_authored_steps);
+    assert_well_formed(&d);
+}
+
+#[test]
+fn layers_stack_with_headers() {
+    let d = layout(
+        r#"{"layout": "layers", "title": "Sending a request",
+          "nodes": [
+            {"id": "app", "label": "Application", "detail": "HTTP request", "header": "HTTP"},
+            {"id": "tls", "label": "TLS", "header": "TLS"},
+            {"id": "tcp", "label": "Transport", "header": "TCP"},
+            {"id": "ip", "label": "Network", "header": "IP"}],
+          "edges": [{"from": "app", "to": "ip", "label": "send()"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.kind, DiagramKind::Layers);
+    let (app, ip) = (node(&d, "app"), node(&d, "ip"));
+    assert!(app.y < ip.y && app.width == ip.width && app.x == ip.x);
+    assert_eq!(app.shape, NodeShape::Layer);
+    assert_eq!(node(&d, "tcp").header.as_deref(), Some("TCP"));
+    // The link runs down the right side.
+    assert!(d.edges[0].points.iter().all(|p| p.x >= app.right()));
+    assert_well_formed(&d);
+}
+
+#[test]
+fn timelines_place_spans_on_an_axis() {
+    let d = layout(
+        r#"{"type": "waterfall", "unit": "ms",
+          "nodes": [
+            {"id": "dns", "label": "DNS lookup", "start": 0, "end": 20},
+            {"id": "tcp", "label": "TCP handshake", "start": 20, "duration": 30},
+            {"id": "ttfb", "label": "First byte", "at": "90ms"},
+            {"id": "body", "label": "Download", "start": 90, "end": 140}],
+          "edges": ["dns -> tcp"]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.kind, DiagramKind::Timeline);
+    let axis = d.axis.as_ref().unwrap();
+    assert_eq!((axis.t0, axis.t1), (0.0, 140.0));
+    assert_eq!(axis.unit.as_deref(), Some("ms"));
+    let (dns, tcp) = (node(&d, "dns"), node(&d, "tcp"));
+    assert_eq!(dns.shape, NodeShape::Span);
+    assert_eq!((tcp.start, tcp.end), (Some(20.0), Some(50.0)));
+    // Spans start where their time maps on the axis, each on its own row.
+    let x_at = |t: f64| axis.x0 + (t - axis.t0) / (axis.t1 - axis.t0) * (axis.x1 - axis.x0);
+    assert!((tcp.x - x_at(20.0)).abs() < 1.0);
+    assert!(tcp.y > dns.y);
+    assert_eq!(node(&d, "ttfb").shape, NodeShape::Event);
+    assert!(
+        d.labels
+            .iter()
+            .any(|l| l.style == LabelStyle::Tick && l.text == "0 ms")
+    );
+    assert!(
+        d.labels
+            .iter()
+            .any(|l| l.style == LabelStyle::Lane && l.text == "DNS lookup")
+    );
+    // Played in time order.
+    let order: Vec<&str> = d.steps.iter().map(|s| s.nodes[0].as_str()).collect();
+    assert_eq!(order, ["dns", "tcp", "ttfb", "body"]);
+    assert_nodes_fit(&d);
+}
+
+#[test]
+fn timeline_phases_share_one_row_and_times_imply_a_timeline() {
+    let d = layout(
+        r#"{"nodes": [{"label": "Mount", "duration": 2}, {"label": "Update", "duration": 5}, {"label": "Unmount", "duration": 1}]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.kind, DiagramKind::Timeline);
+    let ys: Vec<f64> = d.nodes.iter().map(|n| n.y).collect();
+    assert!(ys.iter().all(|&y| y == ys[0]));
+    assert_eq!(d.nodes[2].start, Some(7.0));
+    assert!(d.labels.iter().all(|l| l.style != LabelStyle::Lane));
+    assert_nodes_fit(&d);
+}
+
+#[test]
+fn mind_maps_radiate_with_colored_branches() {
+    let d = layout(
+        r#"{"type": "mindmap", "title": "Caching",
+          "nodes": ["Caching", "Where", "Browser", "CDN", "Server", "Policies", "TTL", "LRU", "Invalidation"],
+          "edges": ["Caching -> Where", "Where -> Browser", "Where -> CDN", "Where -> Server",
+                    "Caching -> Policies", "Policies -> TTL", "Policies -> LRU", "LRU -> TTL: evicts"]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.kind, DiagramKind::Radial);
+    let root = node(&d, "caching");
+    assert_eq!(root.shape, NodeShape::Topic);
+    assert_eq!(node(&d, "where").shape, NodeShape::Branch);
+    assert_eq!(node(&d, "cdn").shape, NodeShape::Pill);
+    assert_eq!(node(&d, "cdn").parent.as_deref(), Some("where"));
+    // Each branch has its own colour, inherited by its children.
+    assert_ne!(node(&d, "where").color, node(&d, "policies").color);
+    assert_eq!(node(&d, "cdn").color, node(&d, "where").color);
+    // The unconnected node still hangs off the topic.
+    assert_eq!(node(&d, "invalidation").parent.as_deref(), Some("caching"));
+    assert!(d.edges.iter().all(|e| e.curved));
+    // The cross link is dashed with an arrow; branches aren't.
+    assert!(edge(&d, "lru", "ttl", "evicts").dashed);
+    assert!(!d.edges[0].dashed && !d.edges[0].arrow_end);
+    assert_eq!(d.steps[0].title, "Where");
+    assert_nodes_fit(&d);
+}
+
+#[test]
+fn scenarios_offer_alternative_walkthroughs() {
+    let d = layout(
+        r#"{"nodes": ["App", "Cache", "DB"],
+          "edges": ["App -> Cache: get", "Cache -> App: hit", "Cache -> DB: miss", "DB -> App: rows"],
+          "scenarios": [
+            {"name": "Cache hit", "steps": [{"title": "Ask the cache", "edges": ["App->Cache"]}, {"title": "Hit", "edges": ["Cache->App"]}]},
+            {"name": "Cache miss", "detail": "Cold start", "steps": [{"title": "Ask", "edges": ["App->Cache"]}, {"title": "Miss", "edges": ["Cache->DB"]}, {"title": "Rows", "edges": ["DB->App"]}]},
+            {"name": "Empty", "steps": []}]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.scenarios.len(), 2);
+    assert_eq!(d.scenarios[1].name, "Cache miss");
+    assert_eq!(d.scenarios[1].detail.as_deref(), Some("Cold start"));
+    assert_eq!(d.scenarios[1].steps[1].edges, ["e2"]);
+    // Without top-level steps, the first scenario plays by default.
+    assert_eq!(d.steps, d.scenarios[0].steps);
+    assert!(d.has_authored_steps);
+}

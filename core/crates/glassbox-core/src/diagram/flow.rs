@@ -46,7 +46,9 @@ pub(crate) fn node_size(node: &NodeSpec) -> (f64, f64) {
     let w = (text_w + 36.0).clamp(112.0, 268.0);
     let h = h.max(46.0);
     match node.shape {
-        NodeShape::Pill => (w + 18.0, h.max(42.0)),
+        NodeShape::Initial => (22.0, 22.0),
+        NodeShape::Pill | NodeShape::State => (w + 18.0, h.max(44.0)),
+        NodeShape::FinalState => (w + 26.0, h.max(44.0) + 8.0),
         NodeShape::Circle => {
             let d = ((text_w + 14.0) / 0.74).max(h + 22.0).max(88.0);
             (d, d)
@@ -311,21 +313,13 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         .map(|(v, node)| {
             let r = rects[v];
             let origin = to_real(Point::new(r.x, r.y));
-            NodeLayout {
-                id: node.id.clone(),
-                label: node.label.clone(),
-                detail: node.detail.clone(),
-                icon: node.icon.clone(),
-                color: node.color.clone(),
-                shape: node.shape,
-                code: node.code.clone(),
-                x: origin.x,
-                y: origin.y,
-                width: real_sizes[v].0,
-                height: real_sizes[v].1,
-                rank: rank[v] as u32,
-                change: None,
-            }
+            let mut layout = NodeLayout::new(
+                node,
+                node.shape,
+                (origin.x, origin.y, real_sizes[v].0, real_sizes[v].1),
+            );
+            layout.rank = rank[v] as u32;
+            layout
         })
         .collect();
 
@@ -354,6 +348,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
                 arrow_end: true,
                 rank: rank[e.from].max(rank[e.to]) as u32,
                 change: None,
+                curved: false,
             }
         })
         .collect();
@@ -385,18 +380,10 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         .collect();
 
     DiagramLayout {
-        kind: DiagramKind::Flow,
-        title: spec.title.clone(),
-        caption: spec.caption.clone(),
-        width: 0.0,
-        height: 0.0,
         nodes,
         edges,
         groups,
-        guides: Vec::new(),
-        steps: Vec::new(),
-        has_authored_steps: false,
-        is_compare: false,
+        ..DiagramLayout::empty(DiagramKind::Flow, spec)
     }
 }
 

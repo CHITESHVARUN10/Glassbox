@@ -171,6 +171,10 @@ pub(crate) fn layout(
             .collect(),
         guides: left.guides.into_iter().chain(right.guides).collect(),
         steps,
+        labels: left.labels.into_iter().chain(right.labels).collect(),
+        axis: None,
+        initial: None,
+        scenarios: Vec::new(),
     };
     normalize(&mut diagram);
     Ok(diagram)
@@ -269,6 +273,9 @@ fn mark_changes(before: &mut Spec, after: &mut Spec) -> HashMap<usize, usize> {
 fn prefix(diagram: &mut DiagramLayout, prefix: &str) {
     for node in &mut diagram.nodes {
         node.id = format!("{prefix}{}", node.id);
+        if let Some(parent) = node.parent.as_mut() {
+            *parent = format!("{prefix}{parent}");
+        }
     }
     for edge in &mut diagram.edges {
         edge.id = format!("{prefix}{}", edge.id);
@@ -307,6 +314,10 @@ fn shift(diagram: &mut DiagramLayout, dx: f64, dy: f64) {
             p.x += dx;
             p.y += dy;
         }
+    }
+    for l in &mut diagram.labels {
+        l.at.x += dx;
+        l.at.y += dy;
     }
 }
 

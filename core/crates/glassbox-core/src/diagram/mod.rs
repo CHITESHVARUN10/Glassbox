@@ -9,18 +9,31 @@
 //! commits): [`compare`] lays them out side by side and marks what was added, removed or
 //! changed.
 //!
-//! Three layouts:
+//! Seven layouts:
 //! - **flow**: a layered graph (architecture, request flows, flowcharts with decision diamonds,
 //!   feedback loops). Back edges are routed around the side, like a hand-drawn loop.
 //! - **cards**: a topic overview, a header with a grid of icon cards below it.
 //! - **sequence**: participants with lifelines and ordered messages between them.
+//! - **state**: a state machine: states, transitions labelled with events, a start marker and
+//!   final states. The app can step through it interactively.
+//! - **layers**: a stack of horizontal bands (network stack, middleware, architecture layers);
+//!   a packet picks up each layer's header on the way down.
+//! - **timeline**: spans and events on a time axis (request waterfalls, lifecycles, traces).
+//! - **radial**: a mind map: a central topic with curved branches around it.
+//!
+//! Any layout can also offer **scenarios**: named alternative walkthroughs ("cache hit",
+//! "cache miss") the reader switches between.
 
 mod cards;
 mod compare;
 mod flow;
+mod layers;
+mod radial;
 mod sequence;
 mod spec;
+mod state;
 mod text;
+mod timeline;
 
 pub use spec::{CodeAnchor, parse_code_anchor};
 
@@ -42,6 +55,10 @@ pub enum DiagramKind {
     Flow,
     Cards,
     Sequence,
+    State,
+    Layers,
+    Timeline,
+    Radial,
 }
 
 /// How a node or edge differs from the other version of a compare diagram (or what a
@@ -95,6 +112,63 @@ pub enum NodeShape {
     Header,
     /// A participant of a sequence diagram.
     Participant,
+    /// A state of a state machine.
+    State,
+    /// A final state (drawn with a double border).
+    FinalState,
+    /// The state machine's start marker (a filled dot).
+    Initial,
+    /// A full-width band of a layers diagram.
+    Layer,
+    /// A bar on a timeline, from `start` to `end`.
+    Span,
+    /// An instant on a timeline.
+    Event,
+    /// The centre of a mind map.
+    Topic,
+    /// A branch of a mind map.
+    Branch,
+}
+
+/// What a free-standing text label is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelStyle {
+    /// A value on a time axis.
+    Tick,
+    /// The name of a timeline lane.
+    Lane,
+    /// A node's label drawn beside it (a span too short to hold its text).
+    Note,
+}
+
+/// Text placed on the canvas on its own (axis ticks, lane names).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextLabel {
+    pub text: String,
+    pub at: Point,
+    pub align: LabelAlign,
+    pub style: LabelStyle,
+}
+
+/// A timeline's time axis: maps `t0…t1` to `x0…x1`, between `top` and `bottom`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimeAxis {
+    pub x0: f64,
+    pub x1: f64,
+    pub t0: f64,
+    pub t1: f64,
+    pub top: f64,
+    pub bottom: f64,
+    /// e.g. "ms".
+    pub unit: Option<String>,
+}
+
+/// A named alternative walkthrough of the same diagram.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scenario {
+    pub name: String,
+    pub detail: Option<String>,
+    pub steps: Vec<DiagramStep>,
 }
 
 /// How an edge label sits relative to its anchor point.
@@ -124,9 +198,46 @@ pub struct NodeLayout {
     /// Layer (flow), column (sequence) or reading order (cards). Drives the entrance animation.
     pub rank: u32,
     pub change: Option<ChangeMark>,
+    /// A layer's protocol header (wrapped around the packet as it passes down).
+    pub header: Option<String>,
+    /// When a timeline span or event starts and ends, in the axis' units.
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    /// The node this one branches from (mind maps), for folding branches.
+    pub parent: Option<String>,
+    /// The node draws no text of its own: its label is a separate [`TextLabel`].
+    pub compact: bool,
 }
 
 impl NodeLayout {
+    /// A node with the given frame and no layout-specific extras.
+    pub(crate) fn new(
+        spec: &spec::NodeSpec,
+        shape: NodeShape,
+        frame: (f64, f64, f64, f64),
+    ) -> Self {
+        Self {
+            id: spec.id.clone(),
+            label: spec.label.clone(),
+            detail: spec.detail.clone(),
+            icon: spec.icon.clone(),
+            color: spec.color.clone(),
+            shape,
+            code: spec.code.clone(),
+            x: frame.0,
+            y: frame.1,
+            width: frame.2,
+            height: frame.3,
+            rank: 0,
+            change: None,
+            header: None,
+            start: None,
+            end: None,
+            parent: None,
+            compact: false,
+        }
+    }
+
     pub(crate) fn right(&self) -> f64 {
         self.x + self.width
     }
@@ -152,6 +263,8 @@ pub struct EdgeLayout {
     /// Order in which the edge draws in (and plays when there are no explicit steps).
     pub rank: u32,
     pub change: Option<ChangeMark>,
+    /// Draw as a smooth curve through the end points rather than a polyline (mind maps).
+    pub curved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +315,38 @@ pub struct DiagramLayout {
     pub has_authored_steps: bool,
     /// Two versions side by side (or stacked); see [`layout_fitting`].
     pub is_compare: bool,
+    /// Free-standing text: axis ticks, lane names.
+    pub labels: Vec<TextLabel>,
+    /// A timeline's axis.
+    pub axis: Option<TimeAxis>,
+    /// A state machine's initial state.
+    pub initial: Option<String>,
+    /// Alternative walkthroughs; `steps` is the first one's when there are no top-level steps.
+    pub scenarios: Vec<Scenario>,
+}
+
+impl DiagramLayout {
+    /// An empty layout of `kind` titled from `spec`, to fill in.
+    pub(crate) fn empty(kind: DiagramKind, spec: &spec::Spec) -> Self {
+        Self {
+            kind,
+            title: spec.title.clone(),
+            caption: spec.caption.clone(),
+            width: 0.0,
+            height: 0.0,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            groups: Vec::new(),
+            guides: Vec::new(),
+            steps: Vec::new(),
+            has_authored_steps: false,
+            is_compare: false,
+            labels: Vec::new(),
+            axis: None,
+            initial: None,
+            scenarios: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -230,10 +375,22 @@ pub fn layout_fitting(source: &str, aspect: Option<f64>) -> Result<DiagramLayout
 
 /// Lay out one parsed diagram.
 pub(crate) fn layout_spec(spec: &spec::Spec) -> DiagramLayout {
+    // A state machine gets its start marker as a real node and transition.
+    let prepared;
+    let spec = if spec.kind == DiagramKind::State {
+        prepared = state::prepare(spec);
+        &prepared
+    } else {
+        spec
+    };
     let mut diagram = match spec.kind {
         DiagramKind::Flow => flow::layout(spec),
         DiagramKind::Cards => cards::layout(spec),
         DiagramKind::Sequence => sequence::layout(spec),
+        DiagramKind::State => state::layout(spec),
+        DiagramKind::Layers => layers::layout(spec),
+        DiagramKind::Timeline => timeline::layout(spec),
+        DiagramKind::Radial => radial::layout(spec),
     };
     for node in &mut diagram.nodes {
         node.change = spec
@@ -245,8 +402,29 @@ pub(crate) fn layout_spec(spec: &spec::Spec) -> DiagramLayout {
     for (edge, spec_edge) in diagram.edges.iter_mut().zip(&spec.edges) {
         edge.change = spec_edge.change;
     }
-    diagram.steps = spec::resolve_steps(spec, &diagram);
-    diagram.has_authored_steps = !spec.steps.is_empty();
+    // Layouts may suggest their own default walkthrough (a tour of a state machine, a timeline
+    // in time order); authored steps always win.
+    let suggested = std::mem::take(&mut diagram.steps);
+    diagram.scenarios = spec
+        .scenarios
+        .iter()
+        .map(|scenario| Scenario {
+            name: scenario.name.clone(),
+            detail: scenario.detail.clone(),
+            steps: spec::resolve_steps_from(spec, &scenario.steps, &diagram),
+        })
+        .filter(|scenario| !scenario.steps.is_empty())
+        .collect();
+    diagram.steps = if !spec.steps.is_empty() {
+        spec::resolve_steps(spec, &diagram)
+    } else if let Some(first) = diagram.scenarios.first() {
+        first.steps.clone()
+    } else if !suggested.is_empty() {
+        suggested
+    } else {
+        spec::resolve_steps(spec, &diagram)
+    };
+    diagram.has_authored_steps = !spec.steps.is_empty() || !diagram.scenarios.is_empty();
     diagram.is_compare = false;
     normalize(&mut diagram);
     diagram
@@ -290,6 +468,15 @@ pub(crate) fn normalize(diagram: &mut DiagramLayout) {
             include(p.x, p.y, p.x, p.y);
         }
     }
+    for l in &diagram.labels {
+        let (w, h) = text::edge_label_size(&l.text);
+        let x0 = match l.align {
+            LabelAlign::Leading => l.at.x,
+            LabelAlign::Trailing => l.at.x - w,
+            LabelAlign::Center => l.at.x - w / 2.0,
+        };
+        include(x0, l.at.y - h / 2.0, x0 + w, l.at.y + h / 2.0);
+    }
     if !min.x.is_finite() {
         diagram.width = 2.0 * MARGIN;
         diagram.height = 2.0 * MARGIN;
@@ -317,6 +504,15 @@ pub(crate) fn normalize(diagram: &mut DiagramLayout) {
     }
     for g in &mut diagram.guides {
         g.points.iter_mut().for_each(shift);
+    }
+    for l in &mut diagram.labels {
+        shift(&mut l.at);
+    }
+    if let Some(axis) = diagram.axis.as_mut() {
+        axis.x0 = round(axis.x0 + dx);
+        axis.x1 = round(axis.x1 + dx);
+        axis.top = round(axis.top + dy);
+        axis.bottom = round(axis.bottom + dy);
     }
     diagram.width = round(max.x - min.x + 2.0 * MARGIN);
     diagram.height = round(max.y - min.y + 2.0 * MARGIN);
