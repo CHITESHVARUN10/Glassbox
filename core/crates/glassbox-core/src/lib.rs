@@ -9,7 +9,8 @@
 //! - [`language`]: language detection
 //! - [`highlight`]: tree-sitter based syntax highlighting (UTF-16 offsets for AppKit)
 //! - [`diagram`]: the diagram scene format and its layout
-//! - [`store`]: SQLite persistence (recent projects, later threads and sessions)
+//! - [`store`]: SQLite persistence (projects, agent threads, transcripts, command rules)
+//! - [`vcs`]: read-only git history and diffs, for comparing commits
 
 pub mod checkpoint;
 pub mod diagram;
@@ -20,6 +21,7 @@ pub mod highlight;
 pub mod language;
 pub mod project;
 pub mod store;
+pub mod vcs;
 
 pub use engine::Engine;
 pub use error::{CoreError, Result};

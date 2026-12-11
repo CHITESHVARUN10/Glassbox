@@ -2,7 +2,7 @@ import GlassboxCore
 import SwiftUI
 
 extension AgentProvider: @retroactive CaseIterable, @retroactive Identifiable {
-    public static var allCases: [AgentProvider] { [.claudeCode, .codex, .antigravity] }
+    public static var allCases: [AgentProvider] { [.claudeCode, .codex, .antigravity, .openCode] }
     public var id: String { storageKey }
 
     /// Stable string for UserDefaults.
@@ -11,6 +11,7 @@ extension AgentProvider: @retroactive CaseIterable, @retroactive Identifiable {
         case .codex: "codex"
         case .claudeCode: "claude_code"
         case .antigravity: "antigravity"
+        case .openCode: "opencode"
         }
     }
 
@@ -24,6 +25,7 @@ extension AgentProvider: @retroactive CaseIterable, @retroactive Identifiable {
         case .codex: "Codex"
         case .claudeCode: "Claude Code"
         case .antigravity: "Antigravity"
+        case .openCode: "OpenCode"
         }
     }
 
@@ -32,6 +34,7 @@ extension AgentProvider: @retroactive CaseIterable, @retroactive Identifiable {
         case .codex: "circle.hexagongrid"
         case .claudeCode: "asterisk"
         case .antigravity: "sparkle"
+        case .openCode: "chevron.left.forwardslash.chevron.right"
         }
     }
 }
@@ -115,6 +118,7 @@ extension AgentProvider {
         case .codex: .primary
         case .claudeCode: Color(red: 0.85, green: 0.47, blue: 0.34)
         case .antigravity: Color(red: 0.36, green: 0.55, blue: 0.98)
+        case .openCode: Color(red: 0.42, green: 0.74, blue: 0.52)
         }
     }
 }

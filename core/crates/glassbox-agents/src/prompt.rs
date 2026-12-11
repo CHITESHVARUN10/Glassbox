@@ -60,6 +60,20 @@ Glassbox links nodes to the editor and highlights that code while the flow plays
 whenever a node maps to code in this project.
 - `steps` (optional): the order to play the flow; each step highlights its `nodes` and `edges` \
 (written \"from->to\") and can say more in `detail`. Without steps, edges play in order.
+- Domain templates: give a node a `role` and Glassbox picks a fitting icon, shape and color: \
+user, client, mobile, server, api, function, worker, auth, gateway, load-balancer, router, firewall, \
+dns, cdn, socket, database, cache, queue, storage, index, file, key, cert, cipher, hash, signature, \
+token, cpu, memory, lock, llm.
+- Packets: a step (or edge) can carry a `payload` (what travels, e.g. \"SYN\" or \"SELECT * FROM \
+users\"), a `result` (what it becomes, e.g. \"ciphertext\") and an `effect`: encrypt, decrypt, hash, \
+sign, verify, compress, decompress, encode, decode, fragment, reassemble, drop, retry, query, write, \
+cache_hit, cache_miss, ack or broadcast. Glassbox animates the packet to match (a lock while \
+encrypting, pieces when fragmenting, a lost packet fading out), so use these for networking, \
+crypto, database and messaging flows.
+- Comparing versions (e.g. two commits): write {\"title\": …, \"before\": {a diagram}, \"after\": \
+{a diagram}}. Use the same node ids for parts that exist in both; Glassbox draws the two side by \
+side and marks what was added, removed or changed. Give a side \"rev\": \"<commit id>\" when its \
+`code` references point into that commit rather than the current files.
 - Write strict JSON: double quotes, no comments.
 
 Glassbox tools: if you have the `glassbox` MCP tools, use them. `highlight_code` opens a file \
@@ -86,6 +100,85 @@ pub(crate) fn format_user_message(text: &str, selection: Option<&SelectionContex
             )
         }
     }
+}
+
+/// One side of a commit comparison.
+pub(crate) struct Revision<'a> {
+    pub sha: &'a str,
+    pub subject: Option<&'a str>,
+}
+
+/// What the agent is asked when the user compares two commits (or a commit and the working
+/// tree). The user sees only a short message; this is sent alongside it.
+pub(crate) fn compare_prompt(
+    before: &Revision<'_>,
+    after: Option<&Revision<'_>>,
+    after_is_head: bool,
+    files: &[glassbox_core::vcs::ChangedFile],
+    focus: Option<&str>,
+) -> String {
+    use glassbox_core::vcs::ChangeStatus;
+    let describe = |r: &Revision<'_>| match r.subject {
+        Some(subject) => format!("commit {} (\"{subject}\")", r.sha),
+        None => format!("commit {}", r.sha),
+    };
+    let after_text = after.map_or_else(
+        || "the current working tree (uncommitted changes included)".to_owned(),
+        describe,
+    );
+    let to_arg = after.map_or(String::new(), |a| format!(" {}", a.sha));
+    let mut lines = vec![
+        "Compare two versions of this project and explain how the system's structure and \
+         behaviour changed."
+            .to_owned(),
+        String::new(),
+        format!("- Before: {}", describe(before)),
+        format!("- After: {after_text}"),
+    ];
+    if let Some(focus) = focus.map(str::trim).filter(|f| !f.is_empty()) {
+        lines.push(format!("- Focus on: {focus}"));
+    }
+    lines.push(String::new());
+    const LISTED: usize = 60;
+    lines.push(format!("Changed files ({}):", files.len()));
+    for file in files.iter().take(LISTED) {
+        let code = match file.status {
+            ChangeStatus::Added => "A",
+            ChangeStatus::Deleted => "D",
+            ChangeStatus::Modified => "M",
+            ChangeStatus::Renamed => "R",
+        };
+        let path = match &file.old_path {
+            Some(old) => format!("{old} → {}", file.path),
+            None => file.path.clone(),
+        };
+        let stats = if file.binary {
+            " (binary)".to_owned()
+        } else {
+            format!(" (+{} −{})", file.additions, file.deletions)
+        };
+        lines.push(format!("- {code} {path}{stats}"));
+    }
+    if files.len() > LISTED {
+        lines.push(format!("- … and {} more", files.len() - LISTED));
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "Read the changes with `git diff {from}{to_arg} -- <path>` and older code with \
+         `git show {from}:<path>` (both are read-only). Then:\n\
+         1. Start with a short summary of what changed and why it matters.\n\
+         2. Include one compare diagram of the affected flow or architecture: a ```glassbox block \
+         with a \"before\" and an \"after\" diagram. Use the same node ids for parts present in both \
+         versions so Glassbox can mark what was added, removed or changed, and give the before side \
+         \"rev\": \"{from}\"{after_rev}.\n\
+         3. Walk through the important changes in order, with code references (current paths and \
+         lines for the after side).",
+        from = before.sha,
+        after_rev = after
+            .filter(|_| !after_is_head)
+            .map_or(String::new(), |a| format!(" and the after side \"rev\": \"{}\"", a.sha)),
+    ));
+    lines.join("\n")
 }
 
 /// Short thread title from the first message.
@@ -130,6 +223,52 @@ mod tests {
         assert_eq!(layout.nodes.len(), 4);
         assert_eq!(layout.steps.len(), 1);
         assert_eq!(layout.steps[0].code.as_ref().unwrap().path, "src/server.rs");
+    }
+
+    #[test]
+    fn compare_prompt_lists_changes() {
+        use glassbox_core::vcs::{ChangeStatus, ChangedFile};
+        let files = vec![
+            ChangedFile {
+                path: "src/auth.rs".into(),
+                old_path: None,
+                status: ChangeStatus::Modified,
+                additions: 12,
+                deletions: 3,
+                binary: false,
+            },
+            ChangedFile {
+                path: "src/new.rs".into(),
+                old_path: Some("src/old.rs".into()),
+                status: ChangeStatus::Renamed,
+                additions: 0,
+                deletions: 0,
+                binary: false,
+            },
+        ];
+        let before = Revision {
+            sha: "a1b2c3d4",
+            subject: Some("Old login"),
+        };
+        let prompt = compare_prompt(&before, None, false, &files, Some("the login flow"));
+        assert!(prompt.contains("- Before: commit a1b2c3d4 (\"Old login\")"));
+        assert!(prompt.contains("the current working tree"));
+        assert!(prompt.contains("- Focus on: the login flow"));
+        assert!(prompt.contains("- M src/auth.rs (+12 −3)"));
+        assert!(prompt.contains("- R src/old.rs → src/new.rs"));
+        assert!(prompt.contains("git diff a1b2c3d4 -- <path>"));
+        assert!(prompt.contains("\"rev\": \"a1b2c3d4\""));
+        let after = Revision {
+            sha: "e4f5a6b7",
+            subject: None,
+        };
+        let prompt = compare_prompt(&before, Some(&after), false, &files, None);
+        assert!(prompt.contains("git diff a1b2c3d4 e4f5a6b7 -- <path>"));
+        assert!(prompt.contains("the after side \"rev\": \"e4f5a6b7\""));
+        assert!(!prompt.contains("Focus on"));
+        // The checked-out commit's code is the editor's: no "rev" for it.
+        let prompt = compare_prompt(&before, Some(&after), true, &files, None);
+        assert!(!prompt.contains("the after side \"rev\""));
     }
 
     #[test]

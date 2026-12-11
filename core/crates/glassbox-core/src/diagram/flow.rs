@@ -324,6 +324,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
                 width: real_sizes[v].0,
                 height: real_sizes[v].1,
                 rank: rank[v] as u32,
+                change: None,
             }
         })
         .collect();
@@ -352,6 +353,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
                 arrow_start: e.bidirectional,
                 arrow_end: true,
                 rank: rank[e.from].max(rank[e.to]) as u32,
+                change: None,
             }
         })
         .collect();
@@ -394,6 +396,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         guides: Vec::new(),
         steps: Vec::new(),
         has_authored_steps: false,
+        is_compare: false,
     }
 }
 

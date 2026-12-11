@@ -16,6 +16,14 @@ final class AssistantModel {
     var errorMessage: String?
     private(set) var isLoading = false
 
+    enum Sheet: String, Identifiable {
+        case importSession, compare
+        var id: String { rawValue }
+    }
+
+    /// The assistant's open sheet (continue a terminal session, compare versions).
+    var sheet: Sheet?
+
     /// Permission level for the next new chat.
     var newThreadLevel: PermissionLevel = .explain
     /// Agent, model and effort for the next new chat (persisted).
@@ -166,6 +174,59 @@ final class AssistantModel {
         } catch {
             errorMessage = error.userMessage
             return nil
+        }
+    }
+
+    // MARK: Importing and comparing
+
+    /// Sessions for this folder started outside Glassbox, newest first.
+    func externalSessions() async throws -> [ExternalSession] {
+        try await core.externalSessions(projectID: projectID)
+    }
+
+    /// Import a terminal session as a chat (history included) and select it.
+    func importSession(_ session: ExternalSession) async -> Bool {
+        do {
+            let record = try await core.importSession(projectID: projectID, session: session, level: newThreadLevel)
+            let state = center.state(for: record)
+            threads.append(state)
+            state.hasLoadedItems = false
+            await select(state.id)
+            return true
+        } catch {
+            errorMessage = error.userMessage
+            return false
+        }
+    }
+
+    func commits() async throws -> [GitCommit] {
+        try await core.commits(projectID: projectID)
+    }
+
+    func changedFiles(from: String, to: String?) async throws -> [GitChangedFile] {
+        try await core.changedFiles(projectID: projectID, from: from, to: to)
+    }
+
+    /// Ask the agent how the project changed between two commits (`to` nil: the working tree).
+    /// Uses the selected chat, or starts one with the next-chat agent.
+    func compare(from: String, to: String?, focus: String?) async -> Bool {
+        var thread = selectedThread
+        if thread == nil {
+            thread = await newThread(provider: nextChat.provider)
+        }
+        guard let thread else { return false }
+        guard !thread.isBusy else {
+            errorMessage = "The agent is still working. Wait for it to finish or stop it first."
+            return false
+        }
+        thread.activity = .starting
+        do {
+            try await core.compareCommits(threadID: thread.id, from: from, to: to, focus: focus)
+            return true
+        } catch {
+            thread.activity = .idle
+            errorMessage = error.userMessage
+            return false
         }
     }
 

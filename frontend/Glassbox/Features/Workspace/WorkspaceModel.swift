@@ -185,13 +185,19 @@ final class WorkspaceModel {
     }
 
     /// Up to 16 lines of a file around `lines`, from the open tab if there is one.
-    func snippet(path: String, lines: ClosedRange<Int>?) async -> [(number: Int, text: String)]? {
+    func snippet(path: String, lines: ClosedRange<Int>?, revision: String? = nil) async -> [(number: Int, text: String)]? {
         var relative = path
         let root = project.rootPath.hasSuffix("/") ? project.rootPath : project.rootPath + "/"
         if relative.hasPrefix(root) { relative.removeFirst(root.count) }
         if relative.hasPrefix("./") { relative.removeFirst(2) }
         let text: String
-        if let document = documents.first(where: { $0.id == relative }) {
+        if let revision {
+            // An earlier version (a compare diagram's "before" side).
+            guard let old = try? await core.fileAtCommit(projectID: project.id, commit: revision, path: relative) else {
+                return nil
+            }
+            text = old
+        } else if let document = documents.first(where: { $0.id == relative }) {
             text = document.text
         } else if let file = try? await core.readFile(projectID: project.id, relativePath: relative) {
             text = file.text

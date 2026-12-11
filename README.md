@@ -7,16 +7,18 @@
 Glassbox is a native macOS app that explains codebases. It doesn't stop at text answers: it
 *shows* you how a system works, with animated architecture and request-flow diagrams linked both
 ways to the exact lines of code responsible. Under the hood it uses the coding agents you already
-have: Codex, Claude Code and Antigravity.
+have: Codex, Claude Code, Antigravity and OpenCode.
 
-> 🚧 **Status: early development (Phase 4 of 5).** You can open or clone projects, edit code with
-> syntax highlighting, and chat about it with Codex, Claude Code or Antigravity: streaming answers,
+> 🚧 **Status: early development (all 5 roadmap phases done).** You can open or clone projects,
+> edit code with syntax highlighting, and chat about it with Codex, Claude Code, Antigravity or
+> OpenCode: streaming answers,
 > clickable `path:line` references, selection-aware questions, sticky sessions, permission levels,
 > usage limits and context meter. Answers include **animated diagrams** (flows and loops,
 > flowcharts, sequence diagrams, topic cards) that open large in the explain canvas, play step by
 > step and link both ways to the code. Agents can point at code and open diagrams themselves
 > through Glassbox's MCP tools, every agent edit can be reviewed and reverted, and a run panel runs
-> commands in the project.
+> commands in the project. Compare two git versions side by side, continue chats you started in
+> the terminal, and watch packets get encrypted, hashed, fragmented or dropped as they move.
 
 ---
 
@@ -45,6 +47,14 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   canvas** with a walkthrough beside it: each step's explanation and its actual code. Playing it
   highlights each step's code, clicking a box jumps to its code, and moving the cursor lights up
   the box for that code. Show the editor under the diagram with the **Code** toggle.
+- **Domain templates:** nodes take a `role` (client, server, database, cache, queue, gateway,
+  load balancer, key, hash, certificate, router, …) that picks a fitting icon, shape and color.
+  Steps can carry a **packet** (`payload` → `result`) with an effect (encrypt, decrypt, hash,
+  sign, verify, compress, encode, fragment, reassemble, drop, retry, query, write, cache hit/miss,
+  ack, broadcast) that animates along the edge.
+- **Compare versions:** pick two commits (or a commit and your working tree) and ask how a flow
+  changed. The agent reads the diff and draws both versions side by side; added, removed and
+  changed parts are marked and walked through, and code anchors open the file as it was.
 - **Agents that point:** Glassbox runs a local MCP server for each agent session with
   `highlight_code` (tint lines and show a note), `get_selection`, `get_open_files`,
   `check_diagram` (validate a diagram before answering) and `show_diagram` (open it in the canvas).
@@ -52,10 +62,12 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   ("Reading main.py · 12 files · 3 searches"); expand it to see every step.
 - **Tweak & observe:** change a value (yourself or through the agent), see the inline diff, and
   get an explanation of how the behaviour changes.
-- **Bring your own agent:** Codex, Claude Code and Antigravity (`agy`), using your own
+- **Bring your own agent:** Codex, Claude Code, Antigravity (`agy`) and OpenCode, using your own
   installed and signed-in CLIs. Glassbox never handles your credentials.
 - **Sticky sessions:** conversations pick up where you left off and stay in sync with each
   agent's own session history, so you can continue a thread from the terminal too.
+  **Continue a terminal session** imports a chat you started in a terminal for this folder and
+  keeps going in the same session.
 - **Usage at a glance:** context-window usage, a 5-hour/weekly usage gauge (click it for every
   agent's limits and reset times), and on-demand compaction.
 - **Permission levels:** from read-only *Explain* mode through *Ask* and *Auto-edit* to *Full
@@ -69,7 +81,6 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   "Ask the Agent" about the output. Shell snippets in answers get a ▶︎ button.
 - **Looks at home on macOS:** dark by default, Liquid Glass, System/Light/Dark, nine theme
   families plus your own, and settings for contrast, glass tint, chat and code fonts and word wrap.
-- **Later:** compare how a flow changed across git commits.
 
 ## How it's built
 
@@ -78,7 +89,7 @@ SwiftUI app (macOS 26+)
   Home · File tree · Editor · Chat · Explain canvas · Settings
         │  UniFFI (Swift ⇄ Rust)
 Rust core
-  ├─ providers   Codex app-server · Claude Code (headless) · agy (ACP)
+  ├─ providers   Codex app-server · Claude Code (headless) · agy and OpenCode (ACP)
   ├─ diagram     scene format: lenient parsing, layered layout, orthogonal edge routing
   ├─ index       tree-sitter parsing, symbols, file watching
   ├─ vcs         git (clone, history, diff)
@@ -98,7 +109,8 @@ See [`docs/VISION.md`](docs/VISION.md) for the full design.
 - At least one supported agent CLI installed and signed in:
   [Codex](https://developers.openai.com/codex),
   [Claude Code](https://code.claude.com),
-  [Antigravity CLI](https://antigravity.google)
+  [Antigravity CLI](https://antigravity.google),
+  [OpenCode](https://opencode.ai)
 
 Distributed as a signed, notarized DMG (not through the Mac App Store).
 
@@ -124,14 +136,17 @@ notarization come with the first public release.
 After changing Rust code, run `make core` (or `make core-debug` for faster builds) before building
 in Xcode. For development you can open a project directly:
 `open frontend/build/DerivedData/Build/Products/Debug/Glassbox.app --args --open ~/code/app --file src/main.rs`.
-Add `--ask "How does startup work?" --provider claude_code --model haiku` (or `codex` / `antigravity`, any model id, plus `--effort low`) to start a chat, and `--preview` to render a Markdown `--file`.
+Add `--ask "How does startup work?" --provider claude_code --model haiku` (or `codex` / `antigravity` / `opencode`, any model id, plus `--effort low`) to start a chat, and `--preview` to render a Markdown `--file`.
 `--canvas` opens the first diagram in that file in the canvas (`--play` plays it), and `--settings`
 (with `--settings-section typography`) opens Settings. `--level explain|ask|auto_edit|full_access`
 sets the chat's permission level, `--run "<command>"` runs a command in the run panel, and
-`--review` opens the latest checkpoint's changes.
+`--review` opens the latest checkpoint's changes. `--compare <sha> [--to <sha>] [--focus "login"]`
+starts a version comparison (no `--to` means the working tree), `--compare-sheet` and `--sessions`
+open the Compare Versions and Continue a Terminal Session sheets, and `--import-session <id>`
+imports an agent session by id.
 
-Agents need their CLIs installed and signed in: `codex`, `claude`, and `agy` ≥ 1.5 (run `agy update`
-for ACP support). Live protocol tests run against your real accounts:
+Agents need their CLIs installed and signed in: `codex`, `claude`, `agy` ≥ 1.5 (run `agy update`
+for ACP support) and `opencode`. Live protocol tests run against your real accounts:
 `cd core && cargo test -p glassbox-agents --test live -- --ignored`.
 
 ### Repository layout
@@ -139,7 +154,7 @@ for ACP support). Live protocol tests run against your real accounts:
 ```
 core/                         Rust workspace
   crates/glassbox-core/       engine: projects, file system, tree-sitter highlighting, SQLite, diagram layout
-  crates/glassbox-agents/     agent hub: Codex app-server, Claude Code stream-json, ACP (agy); permissions
+  crates/glassbox-agents/     agent hub: Codex app-server, Claude Code stream-json, ACP (agy, OpenCode); permissions, session import
   crates/glassbox-ffi/        UniFFI layer exposing the engine to Swift (no logic of its own)
   crates/uniffi-bindgen/      version-locked bindings generator
 frontend/                     SwiftUI app
@@ -159,7 +174,8 @@ docs/VISION.md                product vision and design
 3. ✅ **Visuals:** scene format, animated diagrams in answers, explain canvas, diagram ↔ code linking
 4. ✅ **Polish:** edit checkpoints + revert, command rules, run panel, Glassbox MCP server, DMG
    (auto-update waits for Developer ID signing)
-5. **Later:** OpenCode, git commit comparison, domain-specific animation templates
+5. ✅ **More:** OpenCode, git version comparison with side-by-side diagrams, continuing terminal
+   sessions, domain animation templates (networking, crypto, databases)
 
 ## License
 

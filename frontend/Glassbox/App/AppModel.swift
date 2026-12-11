@@ -81,7 +81,24 @@ final class AppModel {
             ]
             if let level = levels[level] { workspace.assistant.newThreadLevel = level }
         }
-        // `--ask "<question>" [--provider claude_code|codex|antigravity] [--model id] [--effort e]`
+        // `--sessions` / `--compare-sheet` open the "Continue a Terminal Session" / "Compare
+        // Versions" sheets.
+        if arguments.contains("--sessions") { workspace?.assistant.sheet = .importSession }
+        if arguments.contains("--compare-sheet") { workspace?.assistant.sheet = .compare }
+        // `--import-session <id>` imports that outside session as a chat.
+        if let id = value(after: "--import-session"), let workspace,
+           let session = try? await workspace.assistant.externalSessions().first(where: { $0.sessionId == id }) {
+            _ = await workspace.assistant.importSession(session)
+        }
+        // `--compare <from sha> [--to <sha>] [--focus "<text>"] [--provider id] [--model id]`
+        // asks for a before/after explanation (no `--to`: the working tree).
+        if let from = value(after: "--compare"), let workspace {
+            if let provider = value(after: "--provider").flatMap(AgentProvider.init(storageKey:)) {
+                workspace.assistant.prepareNewChat(provider: provider, model: value(after: "--model"), effort: value(after: "--effort"))
+            }
+            _ = await workspace.assistant.compare(from: from, to: value(after: "--to"), focus: value(after: "--focus"))
+        }
+        // `--ask "<question>" [--provider claude_code|codex|antigravity|opencode] [--model id] [--effort e]`
         // starts a chat. Use cheap models when testing, e.g. `--model haiku`.
         if let question = value(after: "--ask"), let workspace {
             let provider = value(after: "--provider").flatMap(AgentProvider.init(storageKey:))

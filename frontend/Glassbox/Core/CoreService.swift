@@ -95,6 +95,18 @@ nonisolated final class CoreService: Sendable {
         try engine.sendAgentMessage(threadId: threadID, text: text, selection: selection)
     }
 
+    @concurrent func externalSessions(projectID: String) async throws -> [ExternalSession] {
+        try engine.externalAgentSessions(projectId: projectID)
+    }
+
+    @concurrent func importSession(projectID: String, session: ExternalSession, level: PermissionLevel) async throws -> AgentThread {
+        try engine.importAgentSession(projectId: projectID, session: session, permissionLevel: level)
+    }
+
+    @concurrent func compareCommits(threadID: String, from: String, to: String?, focus: String?) async throws {
+        try engine.compareCommits(threadId: threadID, from: from, to: to, focus: focus)
+    }
+
     @concurrent func interruptAgent(threadID: String) async {
         engine.interruptAgent(threadId: threadID)
     }
@@ -156,6 +168,20 @@ nonisolated final class CoreService: Sendable {
 
     @concurrent func stopRun(runID: String) async {
         engine.stopRun(runId: runID)
+    }
+
+    // MARK: Git
+
+    @concurrent func commits(projectID: String, limit: UInt32 = 200) async throws -> [GitCommit] {
+        try engine.commits(projectId: projectID, limit: limit)
+    }
+
+    @concurrent func changedFiles(projectID: String, from: String, to: String?) async throws -> [GitChangedFile] {
+        try engine.changedFiles(projectId: projectID, from: from, to: to)
+    }
+
+    @concurrent func fileAtCommit(projectID: String, commit: String, path: String) async throws -> String? {
+        try engine.fileAtCommit(projectId: projectID, commit: commit, relativePath: path)
     }
 
     // MARK: Highlighting

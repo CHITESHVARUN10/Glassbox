@@ -39,6 +39,40 @@ pub struct CodeAnchor {
     pub path: String,
     pub start_line: Option<u32>,
     pub end_line: Option<u32>,
+    /// The commit the lines refer to (a compare diagram's "before" side); `None`: as now.
+    pub revision: Option<String>,
+}
+
+/// How a node or edge differs between the versions of a compare diagram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiagramChange {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// What happens to the data travelling along a step (drives the packet animation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiagramEffect {
+    Encrypt,
+    Decrypt,
+    Hash,
+    Sign,
+    Verify,
+    Compress,
+    Decompress,
+    Encode,
+    Decode,
+    Fragment,
+    Reassemble,
+    Drop,
+    Retry,
+    Query,
+    Write,
+    CacheHit,
+    CacheMiss,
+    Ack,
+    Broadcast,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -55,6 +89,7 @@ pub struct DiagramNode {
     pub width: f64,
     pub height: f64,
     pub rank: u32,
+    pub change: Option<DiagramChange>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -71,6 +106,7 @@ pub struct DiagramEdge {
     pub arrow_start: bool,
     pub arrow_end: bool,
     pub rank: u32,
+    pub change: Option<DiagramChange>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -96,6 +132,11 @@ pub struct DiagramStep {
     pub nodes: Vec<String>,
     pub edges: Vec<String>,
     pub code: Option<CodeAnchor>,
+    /// What travels along the step's edges.
+    pub payload: Option<String>,
+    /// What the payload becomes on the way.
+    pub result: Option<String>,
+    pub effect: Option<DiagramEffect>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -111,6 +152,9 @@ pub struct DiagramLayout {
     pub guides: Vec<DiagramGuide>,
     pub steps: Vec<DiagramStep>,
     pub has_authored_steps: bool,
+    /// A compare diagram (two versions); lay it out again with
+    /// [`layout_diagram_fitting`] when the viewport's shape changes.
+    pub is_compare: bool,
 }
 
 /// The result of laying out a diagram source.
@@ -138,6 +182,19 @@ pub fn layout_diagram(source: String) -> DiagramOutcome {
     }
 }
 
+/// Like [`layout_diagram`], for a viewport `aspect` (width / height) wide: compare diagrams
+/// pick side-by-side or stacked versions to fit it.
+#[uniffi::export]
+pub fn layout_diagram_fitting(source: String, aspect: f64) -> DiagramOutcome {
+    match core::layout_fitting(&source, Some(aspect)) {
+        Ok(layout) => DiagramOutcome::Ready {
+            layout: layout.into(),
+        },
+        Err(core::DiagramError::Incomplete) => DiagramOutcome::Incomplete,
+        Err(core::DiagramError::Invalid(message)) => DiagramOutcome::Invalid { message },
+    }
+}
+
 /// Parse `path:10-20`, `path:10`, `path#L10-L20` or `path`.
 #[uniffi::export]
 pub fn parse_code_anchor(text: String) -> Option<CodeAnchor> {
@@ -154,6 +211,7 @@ impl From<core::CodeAnchor> for CodeAnchor {
             path: a.path,
             start_line: a.start_line,
             end_line: a.end_line,
+            revision: a.revision,
         }
     }
 }
@@ -195,6 +253,7 @@ impl From<core::DiagramLayout> for DiagramLayout {
                     width: n.width,
                     height: n.height,
                     rank: n.rank,
+                    change: n.change.map(change),
                 })
                 .collect(),
             edges: d
@@ -217,6 +276,7 @@ impl From<core::DiagramLayout> for DiagramLayout {
                     arrow_start: e.arrow_start,
                     arrow_end: e.arrow_end,
                     rank: e.rank,
+                    change: e.change.map(change),
                 })
                 .collect(),
             groups: d
@@ -248,9 +308,46 @@ impl From<core::DiagramLayout> for DiagramLayout {
                     nodes: s.nodes,
                     edges: s.edges,
                     code: s.code.map(Into::into),
+                    payload: s.payload,
+                    result: s.result,
+                    effect: s.effect.map(effect),
                 })
                 .collect(),
             has_authored_steps: d.has_authored_steps,
+            is_compare: d.is_compare,
         }
+    }
+}
+
+fn change(c: core::ChangeMark) -> DiagramChange {
+    match c {
+        core::ChangeMark::Added => DiagramChange::Added,
+        core::ChangeMark::Removed => DiagramChange::Removed,
+        core::ChangeMark::Changed => DiagramChange::Changed,
+    }
+}
+
+fn effect(e: core::StepEffect) -> DiagramEffect {
+    use core::StepEffect as E;
+    match e {
+        E::Encrypt => DiagramEffect::Encrypt,
+        E::Decrypt => DiagramEffect::Decrypt,
+        E::Hash => DiagramEffect::Hash,
+        E::Sign => DiagramEffect::Sign,
+        E::Verify => DiagramEffect::Verify,
+        E::Compress => DiagramEffect::Compress,
+        E::Decompress => DiagramEffect::Decompress,
+        E::Encode => DiagramEffect::Encode,
+        E::Decode => DiagramEffect::Decode,
+        E::Fragment => DiagramEffect::Fragment,
+        E::Reassemble => DiagramEffect::Reassemble,
+        E::Drop => DiagramEffect::Drop,
+        E::Retry => DiagramEffect::Retry,
+        E::Query => DiagramEffect::Query,
+        E::Write => DiagramEffect::Write,
+        E::CacheHit => DiagramEffect::CacheHit,
+        E::CacheMiss => DiagramEffect::CacheMiss,
+        E::Ack => DiagramEffect::Ack,
+        E::Broadcast => DiagramEffect::Broadcast,
     }
 }

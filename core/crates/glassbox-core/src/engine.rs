@@ -11,6 +11,7 @@ use crate::{
     language::Language,
     project,
     store::{NewProject, Project, Store},
+    vcs,
 };
 
 const DATABASE_FILE: &str = "glassbox.sqlite3";
@@ -132,6 +133,25 @@ impl Engine {
 
     pub fn write_file(&self, project_id: &str, relative_path: &str, text: &str) -> Result<()> {
         fs::write_text_file(&self.project_root(project_id)?, relative_path, text)
+    }
+
+    // ---- Git ------------------------------------------------------------------------
+
+    pub fn commits(&self, project_id: &str, limit: u32) -> Result<Vec<vcs::Commit>> {
+        vcs::commits(&self.project_root(project_id)?, limit)
+    }
+
+    pub fn changed_files(
+        &self,
+        project_id: &str,
+        from: &str,
+        to: Option<&str>,
+    ) -> Result<Vec<vcs::ChangedFile>> {
+        vcs::changed_files(&self.project_root(project_id)?, from, to)
+    }
+
+    pub fn file_at(&self, project_id: &str, rev: &str, path: &str) -> Result<Option<String>> {
+        vcs::file_at(&self.project_root(project_id)?, rev, path)
     }
 
     // ---- Highlighting -----------------------------------------------------------------

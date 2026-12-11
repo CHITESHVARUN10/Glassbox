@@ -180,14 +180,14 @@ struct DiagramCanvas: View {
     }
 
     private func edgeView(_ edge: DiagramEdge) -> some View {
-        let color = tint(edge.color, fallback: .primary.opacity(0.6))
+        let color = tint(edge.change?.colorName ?? edge.color, fallback: .primary.opacity(0.6))
         let isLit = player.activeEdges.contains(edge.id)
         let points = edge.cgPoints
         let style = StrokeStyle(
-            lineWidth: isLit ? 2.6 : 1.8,
+            lineWidth: isLit ? 2.6 : (edge.change == .added ? 2.2 : 1.8),
             lineCap: .round,
             lineJoin: .round,
-            dash: edge.dashed ? [6, 5] : []
+            dash: edge.dashed || edge.change == .removed ? [6, 5] : []
         )
         let headStyle = StrokeStyle(lineWidth: isLit ? 2.6 : 1.8, lineCap: .round, lineJoin: .round)
         let edgeDelay = delay(edge.rank) + 0.12
@@ -210,7 +210,7 @@ struct DiagramCanvas: View {
             .animation(.easeOut(duration: 0.2).delay(edgeDelay + 0.45), value: revealed)
         }
         .shadow(color: isLit ? color.opacity(0.6) : .clear, radius: 6)
-        .opacity(dim(isLit))
+        .opacity(dim(isLit) * (edge.change == .removed ? 0.7 : 1))
     }
 
     @ViewBuilder
@@ -262,29 +262,201 @@ struct DiagramCanvas: View {
         .pointerStyle(node.code != nil ? .link : nil)
         .help(node.code.map { "Open \($0.fileReference.label)" } ?? "")
         .position(x: node.x + node.width / 2, y: node.y + node.height / 2)
-        .opacity(revealed ? dim(isLit) : 0)
+        .opacity(revealed ? dim(isLit) * (node.change == .removed && !isLit ? 0.72 : 1) : 0)
         .scaleEffect(revealed ? 1 : 0.9)
         .animation(.spring(duration: 0.5, bounce: 0.25).delay(delay(node.rank)), value: revealed)
     }
 
-    /// Glowing dots travelling along the current step's edges.
+    /// What travels during the current step: glowing dots along its edges, or, when the step
+    /// carries a payload or an effect, labelled packets that encrypt, fragment, drop…
+    @ViewBuilder
     private var packets: some View {
         let edges = layout.edges.filter { player.activeEdges.contains($0.id) }
         let started = player.stepStartedAt
-        return TimelineView(.animation) { context in
-            Canvas { gc, _ in
+        if let step = player.current, step.hasPacket {
+            TimelineView(.animation) { context in
                 let elapsed = context.date.timeIntervalSince(started)
-                let t = min(elapsed.truncatingRemainder(dividingBy: 1.7) / 1.2, 1)
-                for edge in edges {
-                    let color = tint(edge.color, fallback: themeStore.theme.accent)
-                    let p = edge.point(at: t)
-                    gc.fill(Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18)), with: .color(color.opacity(0.22)))
-                    gc.fill(Path(ellipseIn: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)), with: .color(color))
-                    gc.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)), with: .color(.white.opacity(0.85)))
+                ZStack(alignment: .topLeading) {
+                    if edges.isEmpty, let node = layout.nodes.last(where: { player.activeNodes.contains($0.id) }) {
+                        // A transform at one node: the packet hovers over it while it changes.
+                        let t = min(elapsed.truncatingRemainder(dividingBy: 3.2) / 2.4, 1)
+                        PacketChip(step: step, progress: t, tint: tint(node.color, fallback: themeStore.theme.accent), surface: surface, isDark: isDark)
+                            .position(x: node.x + node.width / 2, y: node.y - 14)
+                    }
+                    ForEach(edges, id: \.id) { edge in
+                        PacketFlight(
+                            edge: edge,
+                            step: step,
+                            elapsed: elapsed,
+                            tint: tint(edge.color, fallback: themeStore.theme.accent),
+                            surface: surface,
+                            isDark: isDark
+                        )
+                    }
+                }
+                .frame(width: layout.width, height: layout.height, alignment: .topLeading)
+            }
+        } else {
+            TimelineView(.animation) { context in
+                Canvas { gc, _ in
+                    let elapsed = context.date.timeIntervalSince(started)
+                    let t = min(elapsed.truncatingRemainder(dividingBy: 1.7) / 1.2, 1)
+                    for edge in edges {
+                        let color = tint(edge.color, fallback: themeStore.theme.accent)
+                        let p = edge.point(at: t)
+                        gc.fill(Path(ellipseIn: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18)), with: .color(color.opacity(0.22)))
+                        gc.fill(Path(ellipseIn: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)), with: .color(color))
+                        gc.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)), with: .color(.white.opacity(0.85)))
+                    }
                 }
             }
+            .frame(width: layout.width, height: layout.height)
         }
-        .frame(width: layout.width, height: layout.height)
+    }
+}
+
+/// One edge's packets for a step with a payload or effect, at `elapsed` seconds into the step.
+private struct PacketFlight: View {
+    let edge: DiagramEdge
+    let step: DiagramStep
+    let elapsed: TimeInterval
+    let tint: Color
+    let surface: Color
+    let isDark: Bool
+
+    private static let period: TimeInterval = 2.9
+    private static let travel: TimeInterval = 2.2
+
+    var body: some View {
+        let t = min(elapsed.truncatingRemainder(dividingBy: Self.period) / Self.travel, 1)
+        ZStack(alignment: .topLeading) {
+            switch step.effect {
+            case .fragment:
+                ForEach(0..<3, id: \.self) { k in
+                    piece(k, at: t - Double(k) * 0.1, progress: t)
+                }
+            case .reassemble:
+                if t < 0.82 {
+                    ForEach(0..<3, id: \.self) { k in
+                        piece(k, at: t - Double(k) * 0.1 * (1 - t / 0.82), progress: t)
+                    }
+                } else {
+                    chip(at: t, progress: t)
+                }
+            case .drop:
+                let stop = 0.6
+                let fade = t < stop ? 1 : max(0, 1 - (t - stop) / 0.3)
+                chip(at: min(t, stop), progress: t)
+                    .opacity(fade)
+                    .scaleEffect(t < stop ? 1 : 0.85 + 0.15 * fade)
+                if t >= stop {
+                    let p = edge.point(at: stop)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(DiagramPalette.color("red", isDark: isDark) ?? .red)
+                        .position(x: p.x, y: p.y - 18)
+                        .opacity(min(1, (t - stop) / 0.12))
+                }
+            case .retry:
+                // Out, bounced back, then through.
+                let f: Double = t < 0.4 ? t / 0.4 * 0.45
+                    : t < 0.55 ? 0.45 - (t - 0.4) / 0.15 * 0.3
+                    : 0.15 + (t - 0.55) / 0.45 * 0.85
+                chip(at: f, progress: t)
+            default:
+                chip(at: t, progress: t)
+            }
+        }
+    }
+
+    private func chip(at fraction: Double, progress: Double) -> some View {
+        let p = edge.point(at: fraction)
+        return PacketChip(step: step, progress: progress, tint: tint, surface: surface, isDark: isDark)
+            .position(x: p.x, y: p.y)
+    }
+
+    /// A fragment: a small square chip numbered k+1.
+    private func piece(_ k: Int, at fraction: Double, progress: Double) -> some View {
+        let p = edge.point(at: max(0, fraction))
+        return Text("\(k + 1)")
+            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+            .foregroundStyle(tint)
+            .frame(width: 18, height: 18)
+            .background(surface, in: .rect(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tint, lineWidth: 1.4))
+            .shadow(color: tint.opacity(0.5), radius: 5)
+            .position(x: p.x, y: p.y)
+            .opacity(fraction < 0 ? 0 : 1)
+    }
+}
+
+/// A labelled packet: the effect's icon and the payload, which becomes the result halfway
+/// for transforms (encrypting turns it purple and locks it, for example).
+struct PacketChip: View {
+    let step: DiagramStep
+    /// 0…1 through the step's animation.
+    let progress: Double
+    let tint: Color
+    let surface: Color
+    let isDark: Bool
+
+    private var transformed: Bool {
+        progress >= 0.5 && (step.result != nil || step.effect?.transforms == true)
+    }
+
+    private var color: Color {
+        guard let effect = step.effect, let name = effect.colorName else { return tint }
+        if effect.transforms && !transformed { return tint }
+        return DiagramPalette.color(name, isDark: isDark) ?? tint
+    }
+
+    private var label: String? {
+        transformed ? (step.result ?? step.payload) : step.payload
+    }
+
+    private var symbol: String? {
+        guard let effect = step.effect else { return nil }
+        // Before a transform the packet is still plain; it gains the effect's icon halfway.
+        if effect.transforms && !transformed {
+            return effect == .decrypt ? "lock.fill" : nil
+        }
+        return effect.symbolName
+    }
+
+    var body: some View {
+        // A ring pulses where the transform happens.
+        let pulse = max(0, 1 - abs(progress - 0.5) / 0.12)
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            if let label {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if symbol == nil && label == nil {
+                Circle().frame(width: 7, height: 7)
+            }
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
+        .background(surface, in: .capsule)
+        .background(color.opacity(0.18), in: .capsule)
+        .overlay(Capsule().strokeBorder(color, lineWidth: 1.4))
+        .overlay {
+            if step.effect?.transforms == true, pulse > 0 {
+                Capsule()
+                    .strokeBorder(color.opacity(pulse * 0.8), lineWidth: 2)
+                    .padding(-4 - 6 * (1 - pulse))
+            }
+        }
+        .shadow(color: color.opacity(0.55), radius: 7)
+        .animation(.easeInOut(duration: 0.25), value: transformed)
     }
 }
 
@@ -340,6 +512,13 @@ struct DiagramNodeView: View {
                 shape.stroke(.tint, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
                     .padding(-5)
             }
+            if let change = node.change, let color = DiagramPalette.color(change.colorName, isDark: isDark) {
+                shape.stroke(color.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, dash: change == .removed ? [5, 4] : []))
+                    .padding(-4)
+                ChangeBadge(change: change, color: color, surface: surface)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .offset(x: node.shape == .diamond ? node.width * 0.18 : -6, y: -10)
+            }
             content
                 .padding(.horizontal, horizontalInset)
                 .padding(.vertical, node.shape == .diamond ? node.height * 0.16 : 8)
@@ -378,6 +557,7 @@ struct DiagramNodeView: View {
             Text(node.label)
                 .font(.system(size: node.shape == .header ? 15 : 13, weight: .semibold))
                 .foregroundStyle(.primary)
+                .strikethrough(node.change == .removed, color: .secondary)
             if let detail = node.detail {
                 Text(detail)
                     .font(.system(size: 11.5))
@@ -387,5 +567,29 @@ struct DiagramNodeView: View {
         .multilineTextAlignment(.center)
         .lineLimit(nil)
         .minimumScaleFactor(0.7)
+    }
+}
+
+/// "New" / "Removed" / "Changed" tag on a node of a compare diagram.
+private struct ChangeBadge: View {
+    let change: DiagramChange
+    let color: Color
+    let surface: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: change.symbolName)
+                .font(.system(size: 7.5, weight: .heavy))
+            Text(change.label.uppercased())
+                .font(.system(size: 8.5, weight: .bold))
+                .tracking(0.4)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2.5)
+        .background(surface, in: .capsule)
+        .background(color.opacity(0.2), in: .capsule)
+        .overlay(Capsule().strokeBorder(color.opacity(0.9), lineWidth: 1))
+        .fixedSize()
     }
 }

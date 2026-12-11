@@ -9,13 +9,16 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use super::{DiagramError, DiagramKind, DiagramLayout, DiagramStep, NodeShape};
+use super::{
+    ChangeMark, DiagramError, DiagramKind, DiagramLayout, DiagramStep, NodeShape, StepEffect,
+};
 
 const MAX_NODES: usize = 60;
 const MAX_EDGES: usize = 120;
 const MAX_STEPS: usize = 40;
 const MAX_LABEL: usize = 80;
 const MAX_DETAIL: usize = 180;
+const MAX_PAYLOAD: usize = 48;
 
 /// A `file:line` reference attached to a node or step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,9 @@ pub struct CodeAnchor {
     pub path: String,
     pub start_line: Option<u32>,
     pub end_line: Option<u32>,
+    /// The commit the lines refer to (the "before" side of a compare diagram); `None` means
+    /// the files as they are now.
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +46,7 @@ pub(crate) struct NodeSpec {
     pub color: Option<String>,
     pub shape: NodeShape,
     pub code: Option<CodeAnchor>,
+    pub change: Option<ChangeMark>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +57,9 @@ pub(crate) struct EdgeSpec {
     pub color: Option<String>,
     pub dashed: bool,
     pub bidirectional: bool,
+    pub change: Option<ChangeMark>,
+    pub payload: Option<String>,
+    pub effect: Option<StepEffect>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +76,9 @@ pub(crate) struct StepSpec {
     pub nodes: Vec<String>,
     pub edges: Vec<String>,
     pub code: Option<CodeAnchor>,
+    pub payload: Option<String>,
+    pub result: Option<String>,
+    pub effect: Option<StepEffect>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +95,8 @@ pub(crate) struct Spec {
     pub root: Option<usize>,
 }
 
-pub(crate) fn parse(source: &str) -> Result<Spec, DiagramError> {
+/// Parse the source into a JSON object, leniently.
+pub(crate) fn parse_object(source: &str) -> Result<Map<String, Value>, DiagramError> {
     let relaxed = relax_json(strip_fence(source));
     if relaxed.trim().is_empty() {
         return Err(DiagramError::Incomplete);
@@ -98,12 +112,17 @@ pub(crate) fn parse(source: &str) -> Result<Spec, DiagramError> {
             ))
         }
     })?;
-    let Value::Object(object) = value else {
-        return Err(DiagramError::Invalid(
+    match value {
+        Value::Object(object) => Ok(object),
+        _ => Err(DiagramError::Invalid(
             "A diagram must be a JSON object with `nodes` and `edges`.".into(),
-        ));
-    };
-    Builder::default().build(&object)
+        )),
+    }
+}
+
+/// Build a diagram spec from a parsed object.
+pub(crate) fn build(object: &Map<String, Value>) -> Result<Spec, DiagramError> {
+    Builder::default().build(object)
 }
 
 #[derive(Default)]
@@ -249,9 +268,13 @@ impl Builder {
         if id.is_empty() || self.index.contains_key(&id) {
             return None;
         }
+        let role = node
+            .and_then(|n| text(n, &["role", "kind", "type", "category"]))
+            .and_then(|r| role_named(&r));
         let shape = node
             .and_then(|n| text(n, &["shape"]))
             .map(|s| shape_named(&s))
+            .or(role.and_then(|r| r.shape))
             // A flowchart question ("Goal achieved?") is a decision unless styled otherwise.
             .unwrap_or(if label.ends_with('?') {
                 NodeShape::Diamond
@@ -278,10 +301,14 @@ impl Builder {
                 .map(|s| clip(&s, MAX_DETAIL)),
             icon: node
                 .and_then(|n| text(n, &["icon", "symbol", "sf_symbol"]))
-                .map(|s| s.to_lowercase()),
-            color: node.and_then(color),
+                .map(|s| s.to_lowercase())
+                .or(role.map(|r| r.icon.to_owned())),
+            color: node
+                .and_then(color)
+                .or(role.and_then(|r| r.color.map(str::to_owned))),
             shape,
             code: node.and_then(code),
+            change: node.and_then(change),
         };
         let index = self.nodes.len();
         self.index.insert(id, index);
@@ -337,6 +364,9 @@ impl Builder {
                     color: color(edge),
                     dashed,
                     bidirectional,
+                    change: change(edge),
+                    payload: payload(edge),
+                    effect: effect(edge),
                 })
             }
             Value::String(line) => {
@@ -348,6 +378,9 @@ impl Builder {
                     color: None,
                     dashed: parsed.dashed,
                     bidirectional: parsed.bidirectional,
+                    change: None,
+                    payload: None,
+                    effect: None,
                 })
             }
             _ => None,
@@ -421,6 +454,13 @@ fn step(value: &Value) -> Option<StepSpec> {
                 nodes,
                 edges,
                 code: code(step),
+                payload: payload(step),
+                result: text(
+                    step,
+                    &["result", "becomes", "output", "after", "transformed"],
+                )
+                .map(|s| clip(&s, MAX_PAYLOAD)),
+                effect: effect(step),
             })
         }
         other => scalar(other).map(|title| StepSpec {
@@ -429,6 +469,9 @@ fn step(value: &Value) -> Option<StepSpec> {
             nodes: vec![title],
             edges: Vec::new(),
             code: None,
+            payload: None,
+            result: None,
+            effect: None,
         }),
     }
 }
@@ -448,6 +491,9 @@ pub(crate) fn resolve_steps(spec: &Spec, layout: &DiagramLayout) -> Vec<DiagramS
                     nodes: vec![spec.nodes[i].id.clone()],
                     edges: Vec::new(),
                     code: node_code(i),
+                    payload: None,
+                    result: None,
+                    effect: None,
                 })
                 .collect(),
             _ if spec.edges.is_empty() => (0..spec.nodes.len())
@@ -457,6 +503,9 @@ pub(crate) fn resolve_steps(spec: &Spec, layout: &DiagramLayout) -> Vec<DiagramS
                     nodes: vec![spec.nodes[i].id.clone()],
                     edges: Vec::new(),
                     code: node_code(i),
+                    payload: None,
+                    result: None,
+                    effect: None,
                 })
                 .collect(),
             _ => spec
@@ -476,6 +525,9 @@ pub(crate) fn resolve_steps(spec: &Spec, layout: &DiagramLayout) -> Vec<DiagramS
                     nodes: vec![spec.nodes[e.from].id.clone(), spec.nodes[e.to].id.clone()],
                     edges: vec![layout.edges[i].id.clone()],
                     code: node_code(e.to).or_else(|| node_code(e.from)),
+                    payload: e.payload.clone(),
+                    result: None,
+                    effect: e.effect,
                 })
                 .collect(),
         };
@@ -524,12 +576,24 @@ pub(crate) fn resolve_steps(spec: &Spec, layout: &DiagramLayout) -> Vec<DiagramS
                 .code
                 .clone()
                 .or_else(|| nodes.iter().rev().find_map(|&n| node_code(n)));
+            // An edge's own payload / effect, when the step doesn't say.
+            let from_edge =
+                |f: &dyn Fn(&EdgeSpec) -> bool| edges.iter().find(|&&e| f(&spec.edges[e]));
+            let payload = step.payload.clone().or_else(|| {
+                from_edge(&|e| e.payload.is_some()).and_then(|&e| spec.edges[e].payload.clone())
+            });
+            let effect = step
+                .effect
+                .or_else(|| from_edge(&|e| e.effect.is_some()).and_then(|&e| spec.edges[e].effect));
             DiagramStep {
                 title: step.title.clone(),
                 detail: step.detail.clone(),
                 nodes: nodes.iter().map(|&n| spec.nodes[n].id.clone()).collect(),
                 edges: edges.iter().map(|&e| layout.edges[e].id.clone()).collect(),
                 code,
+                payload,
+                result: step.result.clone(),
+                effect,
             }
         })
         .collect()
@@ -606,6 +670,7 @@ pub fn parse_code_anchor(raw: &str) -> Option<CodeAnchor> {
         path: path.to_owned(),
         start_line,
         end_line,
+        revision: None,
     })
 }
 
@@ -629,8 +694,161 @@ fn code(object: &Map<String, Value>) -> Option<CodeAnchor> {
                 path: path.trim_start_matches("./").to_owned(),
                 start_line,
                 end_line: end_line.filter(|&e| start_line.is_some_and(|s| e >= s)),
+                revision: None,
             })
         }
+        _ => None,
+    }
+}
+
+fn change(object: &Map<String, Value>) -> Option<ChangeMark> {
+    let value = text(object, &["change", "diff", "status", "changed"])?.to_lowercase();
+    match value.trim() {
+        "added" | "add" | "new" | "created" | "introduced" | "+" => Some(ChangeMark::Added),
+        "removed" | "remove" | "deleted" | "delete" | "gone" | "dropped" | "-" => {
+            Some(ChangeMark::Removed)
+        }
+        "changed" | "change" | "modified" | "updated" | "moved" | "renamed" | "~" | "true" => {
+            Some(ChangeMark::Changed)
+        }
+        _ => None,
+    }
+}
+
+fn payload(object: &Map<String, Value>) -> Option<String> {
+    text(
+        object,
+        &["payload", "packet", "data", "carries", "message_data"],
+    )
+    .map(|s| clip(&s, MAX_PAYLOAD))
+}
+
+fn effect(object: &Map<String, Value>) -> Option<StepEffect> {
+    text(
+        object,
+        &["effect", "transform", "action", "operation", "op"],
+    )
+    .and_then(|e| effect_named(&e))
+}
+
+pub(crate) fn effect_named(name: &str) -> Option<StepEffect> {
+    let name = name.trim().to_lowercase().replace([' ', '-'], "_");
+    Some(match name.as_str() {
+        "encrypt" | "encryption" | "seal" | "cipher" | "tls" => StepEffect::Encrypt,
+        "decrypt" | "decryption" | "unseal" | "open" => StepEffect::Decrypt,
+        "hash" | "digest" | "checksum" => StepEffect::Hash,
+        "sign" | "signature" => StepEffect::Sign,
+        "verify" | "validate" | "check" | "authenticate" => StepEffect::Verify,
+        "compress" | "gzip" | "zip" => StepEffect::Compress,
+        "decompress" | "unzip" | "inflate" => StepEffect::Decompress,
+        "encode" | "serialize" | "marshal" | "stringify" => StepEffect::Encode,
+        "decode" | "deserialize" | "unmarshal" | "parse" => StepEffect::Decode,
+        "fragment" | "split" | "chunk" | "segment" | "packetize" => StepEffect::Fragment,
+        "reassemble" | "merge" | "join" | "combine" | "defragment" => StepEffect::Reassemble,
+        "drop" | "dropped" | "lost" | "loss" | "timeout" | "reject" | "fail" | "error" => {
+            StepEffect::Drop
+        }
+        "retry" | "retransmit" | "resend" | "backoff" => StepEffect::Retry,
+        "query" | "select" | "read" | "lookup" | "fetch" | "get" => StepEffect::Query,
+        "write" | "insert" | "update" | "commit" | "store" | "save" | "persist" => {
+            StepEffect::Write
+        }
+        "cache_hit" | "hit" => StepEffect::CacheHit,
+        "cache_miss" | "miss" => StepEffect::CacheMiss,
+        "ack" | "acknowledge" | "response" | "reply" => StepEffect::Ack,
+        "broadcast" | "fanout" | "fan_out" | "publish" | "multicast" => StepEffect::Broadcast,
+        _ => return None,
+    })
+}
+
+/// Domain presets for a node `role`: networking, crypto, data stores, compute.
+#[derive(Clone, Copy)]
+pub(crate) struct Role {
+    pub icon: &'static str,
+    pub shape: Option<NodeShape>,
+    pub color: Option<&'static str>,
+}
+
+pub(crate) fn role_named(name: &str) -> Option<Role> {
+    let name = name.trim().to_lowercase().replace([' ', '_'], "-");
+    let role = |icon, shape, color| Some(Role { icon, shape, color });
+    match name.as_str() {
+        // People and clients.
+        "user" | "person" | "actor" | "human" | "customer" => role("person", None, Some("gray")),
+        "client" | "browser" | "frontend" | "web" | "web-client" | "ui" => {
+            role("globe", None, Some("gray"))
+        }
+        "mobile" | "phone" | "ios" | "android" | "app" => role("iphone", None, Some("gray")),
+        "desktop" | "cli" | "terminal" => role("desktopcomputer", None, Some("gray")),
+        // Services.
+        "server" | "backend" | "service" | "api" | "microservice" | "host" => {
+            role("server.rack", None, Some("blue"))
+        }
+        "function" | "lambda" | "handler" | "endpoint" | "controller" => {
+            role("function", None, Some("blue"))
+        }
+        "worker" | "job" | "cron" | "scheduler" | "consumer" => {
+            role("gearshape.2", None, Some("green"))
+        }
+        "auth" | "identity" | "login" | "oauth" | "idp" | "authn" | "authz" => {
+            role("person.badge.key", None, Some("blue"))
+        }
+        "llm" | "model" | "ai" | "agent" => role("brain", None, Some("pink")),
+        // Networking.
+        "gateway" | "api-gateway" | "proxy" | "reverse-proxy" | "ingress" | "edge" => {
+            role("network", None, Some("teal"))
+        }
+        "load-balancer" | "lb" | "balancer" => role("arrow.triangle.branch", None, Some("teal")),
+        "router" | "switch" | "network" | "internet" | "nic" | "link" => {
+            role("point.3.connected.trianglepath.dotted", None, Some("teal"))
+        }
+        "firewall" | "waf" | "guard" => role("shield.lefthalf.filled", None, Some("red")),
+        "dns" | "resolver" | "nameserver" => role("globe", None, Some("teal")),
+        "cdn" => role("globe.americas", None, Some("teal")),
+        "socket" | "port" | "tcp" | "udp" | "connection" => {
+            role("cable.connector", None, Some("teal"))
+        }
+        // Crypto.
+        "key" | "secret" | "vault" | "kms" | "keystore" | "private-key" | "public-key" => {
+            role("key", None, Some("yellow"))
+        }
+        "cert" | "certificate" | "ca" | "pki" => role("checkmark.seal", None, Some("green")),
+        "cipher" | "encryption" | "encrypt" | "crypto" | "aes" | "tls" => {
+            role("lock", None, Some("purple"))
+        }
+        "hash" | "digest" | "hmac" => role("number", None, Some("purple")),
+        "signature" | "signer" => role("signature", None, Some("purple")),
+        "token" | "jwt" | "session" | "cookie" => role("ticket", None, Some("orange")),
+        // Data.
+        "database" | "db" | "sql" | "postgres" | "mysql" | "sqlite" | "table" => {
+            role("cylinder", Some(NodeShape::Database), Some("purple"))
+        }
+        "cache" | "redis" | "memcached" => role("bolt", Some(NodeShape::Database), Some("orange")),
+        "index" | "btree" | "b-tree" => role("list.number", None, Some("purple")),
+        "queue" | "topic" | "stream" | "broker" | "kafka" | "bus" | "mq" => {
+            role("tray.2", None, Some("yellow"))
+        }
+        "storage" | "bucket" | "blob" | "s3" | "disk" | "filesystem" => {
+            role("externaldrive", Some(NodeShape::Database), Some("gray"))
+        }
+        "file" | "config" | "document" => role("doc.text", None, Some("gray")),
+        "planner" | "optimizer" | "parser" | "compiler" | "executor" | "engine" => {
+            role("cpu", None, Some("blue"))
+        }
+        "log" | "logger" | "metrics" | "monitoring" | "telemetry" => {
+            role("chart.bar", None, Some("gray"))
+        }
+        "email" | "mail" | "notification" | "webhook" => role("envelope", None, Some("orange")),
+        // Systems.
+        "cpu" | "thread" | "process" | "core" => role("cpu", None, Some("blue")),
+        "memory" | "ram" | "buffer" | "heap" | "stack" => role("memorychip", None, Some("green")),
+        "lock" | "mutex" | "semaphore" => role("lock", None, Some("orange")),
+        "decision" | "condition" | "branch" => role(
+            "arrow.triangle.branch",
+            Some(NodeShape::Diamond),
+            Some("orange"),
+        ),
+        "start" | "end" | "entry" | "exit" => role("play", Some(NodeShape::Pill), None),
         _ => None,
     }
 }

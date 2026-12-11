@@ -324,3 +324,44 @@ fn errors() {
         Err(DiagramError::Invalid(_))
     ));
 }
+
+#[test]
+fn domain_roles_and_packet_effects() {
+    let d = layout(
+        r#"{"title": "TLS request", "nodes": [
+            {"id": "c", "label": "Client", "role": "browser"},
+            {"id": "lb", "label": "Load balancer", "role": "load balancer"},
+            {"id": "db", "label": "Orders", "type": "database", "color": "green"},
+            {"id": "k", "label": "Session key", "role": "key", "icon": "key.fill"}],
+          "edges": [
+            {"from": "c", "to": "lb", "label": "HTTPS", "payload": "GET /orders", "effect": "encrypt"},
+            {"from": "lb", "to": "db", "effect": "SELECT", "change": "added"}],
+          "steps": [
+            {"title": "Encrypt", "edges": ["c->lb"], "result": "TLS record"},
+            {"title": "Query", "edges": ["lb->db"], "payload": "SELECT * FROM orders", "effect": "cache miss"}]}"#,
+    )
+    .unwrap();
+    let c = node(&d, "c");
+    assert_eq!(
+        (c.icon.as_deref(), c.color.as_deref()),
+        (Some("globe"), Some("gray"))
+    );
+    assert_eq!(
+        node(&d, "lb").icon.as_deref(),
+        Some("arrow.triangle.branch")
+    );
+    // Role presets fill in; explicit fields win.
+    let db = node(&d, "db");
+    assert_eq!(db.shape, NodeShape::Database);
+    assert_eq!(db.color.as_deref(), Some("green"));
+    assert_eq!(node(&d, "k").icon.as_deref(), Some("key.fill"));
+
+    // Steps take the edge's payload/effect unless they set their own.
+    assert_eq!(d.steps[0].payload.as_deref(), Some("GET /orders"));
+    assert_eq!(d.steps[0].effect, Some(StepEffect::Encrypt));
+    assert_eq!(d.steps[0].result.as_deref(), Some("TLS record"));
+    assert_eq!(d.steps[1].payload.as_deref(), Some("SELECT * FROM orders"));
+    assert_eq!(d.steps[1].effect, Some(StepEffect::CacheMiss));
+    assert_eq!(d.edges[1].change, Some(ChangeMark::Added));
+    assert_eq!(d.edges[0].change, None);
+}

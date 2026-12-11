@@ -9,16 +9,23 @@ pub enum Provider {
     Codex,
     ClaudeCode,
     Antigravity,
+    OpenCode,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::Codex, Provider::ClaudeCode, Provider::Antigravity];
+    pub const ALL: [Provider; 4] = [
+        Provider::Codex,
+        Provider::ClaudeCode,
+        Provider::Antigravity,
+        Provider::OpenCode,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Codex => "codex",
             Provider::ClaudeCode => "claude_code",
             Provider::Antigravity => "antigravity",
+            Provider::OpenCode => "opencode",
         }
     }
 
@@ -31,6 +38,7 @@ impl Provider {
             Provider::Codex => "Codex",
             Provider::ClaudeCode => "Claude Code",
             Provider::Antigravity => "Antigravity",
+            Provider::OpenCode => "OpenCode",
         }
     }
 
@@ -40,6 +48,7 @@ impl Provider {
             Provider::Codex => "codex",
             Provider::ClaudeCode => "claude",
             Provider::Antigravity => "agy",
+            Provider::OpenCode => "opencode",
         }
     }
 }

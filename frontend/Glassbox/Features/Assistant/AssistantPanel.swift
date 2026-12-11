@@ -1,7 +1,7 @@
 import GlassboxCore
 import SwiftUI
 
-/// The AI assistant: per-project chats with Codex, Claude Code or Antigravity.
+/// The AI assistant: per-project chats with Codex, Claude Code, Antigravity or OpenCode.
 struct AssistantPanel: View {
     let workspace: WorkspaceModel
     @State private var renameText = ""
@@ -19,7 +19,9 @@ struct AssistantPanel: View {
                     renameText = model.selectedThread?.thread.title ?? ""
                     isRenaming = true
                 },
-                delete: { isConfirmingDelete = true }
+                delete: { isConfirmingDelete = true },
+                importSession: { model.sheet = .importSession },
+                compare: { model.sheet = .compare }
             )
             Divider().opacity(0.4)
             if let thread = model.selectedThread, !thread.items.isEmpty || thread.isBusy {
@@ -35,7 +37,12 @@ struct AssistantPanel: View {
                         }
                     ))
             } else {
-                AssistantEmptyState(model: model, workspace: workspace)
+                AssistantEmptyState(
+                    model: model,
+                    workspace: workspace,
+                    importSession: { model.sheet = .importSession },
+                    compare: { model.sheet = .compare }
+                )
             }
             if let thread = model.selectedThread, !thread.permissions.isEmpty {
                 VStack(spacing: 8) {
@@ -63,6 +70,12 @@ struct AssistantPanel: View {
         .onChange(of: model.completedTurns) {
             Task { await workspace.syncWithDisk() }
             openLatestDiagram()
+        }
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .importSession: ImportSessionsSheet(model: model)
+            case .compare: CompareCommitsSheet(model: model)
+            }
         }
         .alert("Rename Chat", isPresented: $isRenaming) {
             TextField("Title", text: $renameText)
@@ -118,6 +131,8 @@ private struct AssistantHeader: View {
     let model: AssistantModel
     let rename: () -> Void
     let delete: () -> Void
+    let importSession: () -> Void
+    let compare: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -155,6 +170,9 @@ private struct AssistantHeader: View {
             } label: {
                 Label("New Chat", systemImage: "square.and.pencil")
             }
+            Button(action: importSession) {
+                Label("Continue a Terminal Session…", systemImage: "terminal")
+            }
         } label: {
             HStack(spacing: 6) {
                 Text(model.selectedThread?.thread.title ?? "New Chat")
@@ -174,6 +192,9 @@ private struct AssistantHeader: View {
                 .disabled(model.selectedThread == nil)
             Button("Compact Conversation") { model.compact() }
                 .disabled(model.selectedThread?.isBusy != false)
+            Divider()
+            Button("Compare Versions…", action: compare)
+            Button("Continue a Terminal Session…", action: importSession)
             Divider()
             Button("Check Agents Again") {
                 Task { await model.center.detectProviders(force: true) }
@@ -218,7 +239,9 @@ private struct TranscriptView: View {
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .id(thread.id)
+        // Rebuilt when a turn ends: the activity row collapses and the canvas may open at the
+        // same moment, and the lazy stack can lose track of its rows' heights (blank area).
+        .id("\(thread.id)#\(thread.completedTurns)")
     }
 
     /// An activity row at the bottom already shows progress; so does an answer being written.
@@ -237,6 +260,8 @@ private struct TranscriptView: View {
 private struct AssistantEmptyState: View {
     let model: AssistantModel
     let workspace: WorkspaceModel
+    let importSession: () -> Void
+    let compare: () -> Void
 
     private var suggestions: [String] {
         var list = [
@@ -289,9 +314,35 @@ private struct AssistantEmptyState: View {
                         .disabled(model.center.status(of: model.activeProvider)?.ready == false)
                     }
                 }
+
+                HStack(spacing: 8) {
+                    shortcut("Compare versions", systemImage: "arrow.left.arrow.right", action: compare)
+                    shortcut("Continue a terminal session", systemImage: "terminal", action: importSession)
+                }
             }
             .padding(.horizontal, 16)
         }
+    }
+}
+
+extension AssistantEmptyState {
+    fileprivate func shortcut(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.tint)
+                Text(title)
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .padding(.horizontal, 8)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .glassSurface(in: .rect(cornerRadius: 12), interactive: true)
     }
 }
 

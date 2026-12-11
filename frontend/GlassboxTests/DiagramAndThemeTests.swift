@@ -56,8 +56,12 @@ import Testing
 
     @Test func playerStepsThroughAndReportsCode() {
         let steps = [
-            DiagramStep(title: "One", detail: nil, nodes: ["a"], edges: ["e0"], code: CodeAnchor(path: "a.rs", startLine: 3, endLine: 5)),
-            DiagramStep(title: "Two", detail: nil, nodes: ["b"], edges: [], code: nil),
+            DiagramStep(
+                title: "One", detail: nil, nodes: ["a"], edges: ["e0"],
+                code: CodeAnchor(path: "a.rs", startLine: 3, endLine: 5, revision: nil),
+                payload: nil, result: nil, effect: nil
+            ),
+            DiagramStep(title: "Two", detail: nil, nodes: ["b"], edges: [], code: nil, payload: nil, result: nil, effect: nil),
         ]
         let player = DiagramPlayer()
         player.steps = steps
@@ -75,6 +79,46 @@ import Testing
         #expect(!player.isActive)
         #expect(reported == ["One", "Two", "Two", "One"])
         #expect(steps[0].code?.fileReference == FileReference(path: "a.rs", lines: 3...5))
+    }
+
+    @Test func compareDiagramsMarkChangesAndFitTheViewport() throws {
+        let source = """
+        {"before": {"rev": "e36e108", "nodes": [{"id": "a", "label": "Login"}, {"id": "md5", "label": "MD5 check",
+                     "code": "auth.py:3-9"}], "edges": [{"from": "a", "to": "md5"}]},
+         "after": {"nodes": [{"id": "a", "label": "Login"}, {"id": "argon", "label": "Argon2 verify", "role": "hash"}],
+                   "edges": [{"from": "a", "to": "argon"}]}}
+        """
+        guard case .ready(let wide) = layoutDiagramFitting(source: source, aspect: 2.5),
+              case .ready(let tall) = layoutDiagramFitting(source: source, aspect: 0.5) else {
+            Issue.record("compare diagram didn't lay out")
+            return
+        }
+        #expect(wide.isCompare && wide.hasChanges)
+        #expect(wide.width / wide.height > tall.width / tall.height)
+        #expect(!wide.steps.isEmpty)
+        let removed = try #require(wide.nodes.first { $0.change == .removed })
+        let anchor = try #require(removed.code)
+        #expect(anchor.isHistorical)
+        #expect(anchor.displayLabel == "auth.py:3–9 @ e36e108")
+        #expect(!anchor.contains(path: "auth.py", line: 5))
+        #expect(wide.nodes.contains { $0.change == .added })
+    }
+
+    @Test func packetEffects() throws {
+        let source = """
+        {"nodes": [{"id": "c", "role": "client"}, {"id": "s", "role": "server"}],
+         "edges": [{"from": "c", "to": "s", "effect": "encrypt", "payload": "password"}],
+         "steps": [{"edge": 0, "title": "Send", "result": "0x9f3a"}]}
+        """
+        guard case .ready(let layout) = layoutDiagram(source: source) else {
+            Issue.record("packet diagram didn't lay out")
+            return
+        }
+        let step = try #require(layout.steps.first)
+        #expect(step.hasPacket)
+        #expect(step.effect == .encrypt && step.effect?.transforms == true)
+        #expect(step.payload == "password" && step.result == "0x9f3a")
+        #expect(DiagramEffect.drop.transforms == false)
     }
 
     @Test func paletteAndSymbols() {

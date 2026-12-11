@@ -136,6 +136,9 @@ fn install_hint(provider: Provider) -> &'static str {
         Provider::Antigravity => {
             "Install the Antigravity CLI (agy) from antigravity.google, then sign in."
         }
+        Provider::OpenCode => {
+            "Install OpenCode from opencode.ai (`brew install opencode`), then run `opencode auth login` if you use a paid provider."
+        }
     }
 }
 

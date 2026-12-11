@@ -18,9 +18,10 @@ use crate::{
     env::ShellEnvironment,
     mcp::{McpServer, ToolHandler, ToolResult},
     policy::{self, Policy},
-    prompt::{format_user_message, title_from_message},
+    prompt::{self, format_user_message, title_from_message},
     providers::{self, DeltaKind, Emitter, Envelope, ProviderEvent, Session, SessionConfig},
     runner::{RunSpec, Runner},
+    sessions::{self, ExternalSession},
     types::*,
 };
 
@@ -164,6 +165,7 @@ impl AgentHub {
                 model: None,
                 effort: None,
                 mcp_url: None,
+                env: Vec::new(),
             };
             providers::list_models(provider, config).await
         })?;
@@ -209,6 +211,126 @@ impl AgentHub {
             updated_at: now,
         };
         self.inner.store.lock().unwrap().insert_thread(&row)?;
+        thread_from_row(row).ok_or_else(|| AgentError::Protocol("invalid thread".into()))
+    }
+
+    /// Sessions for this project's folder that were started outside Glassbox (in a terminal or
+    /// another app), newest first. Sessions already linked to a thread are left out. Agents
+    /// that aren't installed or fail to answer are skipped.
+    pub fn external_sessions(&self, project_id: &str) -> Result<Vec<ExternalSession>> {
+        let root = self.inner.project_root(project_id)?;
+        let linked: std::collections::HashSet<String> = self
+            .inner
+            .store
+            .lock()
+            .unwrap()
+            .threads_for_project(project_id)?
+            .into_iter()
+            .filter_map(|t| t.resume_cursor)
+            .collect();
+        let inner = Arc::clone(&self.inner);
+        let mut found = self.runtime.block_on(async move {
+            let env = inner.env().await;
+            let lookups = Provider::ALL.into_iter().filter_map(|provider| {
+                let config = SessionConfig {
+                    program: env.find(provider.binary())?,
+                    env_path: env.path.clone(),
+                    cwd: root.clone(),
+                    level: PermissionLevel::Explain,
+                    resume_cursor: None,
+                    model: None,
+                    effort: None,
+                    mcp_url: None,
+                    env: Vec::new(),
+                };
+                Some(tokio::spawn(async move {
+                    match sessions::list(provider, &config).await {
+                        Ok(found) => found,
+                        Err(error) => {
+                            tracing::warn!(%error, ?provider, "listing sessions failed");
+                            Vec::new()
+                        }
+                    }
+                }))
+            });
+            let handles: Vec<_> = lookups.collect();
+            let mut all = Vec::new();
+            for handle in handles {
+                all.extend(handle.await.unwrap_or_default());
+            }
+            all
+        });
+        found.retain(|s| !linked.contains(&s.session_id));
+        found.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        Ok(found)
+    }
+
+    /// Import an outside session as a thread: its history is copied into the transcript and
+    /// the session id becomes the resume cursor, so the next message continues it.
+    pub fn import_session(
+        &self,
+        project_id: &str,
+        session: ExternalSession,
+        level: PermissionLevel,
+    ) -> Result<AgentThread> {
+        let root = self.inner.project_root(project_id)?;
+        let inner = Arc::clone(&self.inner);
+        let provider = session.provider;
+        let session_id = session.session_id.clone();
+        let items = self.runtime.block_on(async move {
+            let env = inner.env().await;
+            let config = SessionConfig {
+                program: env
+                    .find(provider.binary())
+                    .ok_or(AgentError::NotInstalled(provider.display_name()))?,
+                env_path: env.path.clone(),
+                cwd: root,
+                level,
+                resume_cursor: None,
+                model: None,
+                effort: None,
+                mcp_url: None,
+                env: Vec::new(),
+            };
+            sessions::history(provider, &config, &session_id).await
+        })?;
+
+        let now = now_secs();
+        let row = AgentThreadRow {
+            id: uuid::Uuid::new_v4().to_string(),
+            project_id: project_id.to_owned(),
+            provider: provider.as_str().to_owned(),
+            title: session.title.clone(),
+            permission_level: level.as_str().to_owned(),
+            model: None,
+            effort: None,
+            resume_cursor: Some(session.session_id.clone()),
+            created_at: session.updated_at.min(now),
+            updated_at: now,
+        };
+        {
+            let store = self.inner.store.lock().unwrap();
+            store.insert_thread(&row)?;
+            for item in &items {
+                let payload =
+                    serde_json::to_string(item).map_err(|e| AgentError::Protocol(e.to_string()))?;
+                store.upsert_item(&row.id, &item.id, &payload, item.created_at)?;
+            }
+            let notice = TranscriptItem {
+                id: format!("notice-{}", uuid::Uuid::new_v4()),
+                content: ItemContent::Notice {
+                    text: format!(
+                        "Imported from {}. New messages continue the same session.",
+                        provider.display_name()
+                    ),
+                },
+                status: ItemStatus::Completed,
+                created_at: items.last().map_or_else(now_millis, |i| i.created_at + 1),
+            };
+            let payload =
+                serde_json::to_string(&notice).map_err(|e| AgentError::Protocol(e.to_string()))?;
+            store.upsert_item(&row.id, &notice.id, &payload, notice.created_at)?;
+        }
         thread_from_row(row).ok_or_else(|| AgentError::Protocol("invalid thread".into()))
     }
 
@@ -292,6 +414,67 @@ impl AgentHub {
         text: &str,
         selection: Option<SelectionContext>,
     ) -> Result<()> {
+        self.send(thread_id, text, selection, None)
+    }
+
+    /// Ask the thread's agent how the project changed between two commits (`to` = `None`: the
+    /// working tree). The transcript shows a short request; the agent also gets the list of
+    /// changed files and instructions for a before/after diagram.
+    pub fn compare_commits(
+        &self,
+        thread_id: &str,
+        from: &str,
+        to: Option<&str>,
+        focus: Option<&str>,
+    ) -> Result<()> {
+        let row = self.inner.thread_row(thread_id)?;
+        let root = self.inner.project_root(&row.project_id)?;
+        let core = |e: glassbox_core::CoreError| AgentError::Unsupported(e.to_string());
+        let files = glassbox_core::vcs::changed_files(&root, from, to).map_err(core)?;
+        let history = glassbox_core::vcs::commits(&root, 500).map_err(core)?;
+        let subject = |sha: &str| {
+            history
+                .iter()
+                .find(|c| c.sha.starts_with(sha) || sha.starts_with(&c.sha))
+                .map(|c| c.subject.clone())
+        };
+        let (from_subject, to_subject) = (subject(from), to.and_then(subject));
+        let before = prompt::Revision {
+            sha: from,
+            subject: from_subject.as_deref(),
+        };
+        let after = to.map(|sha| prompt::Revision {
+            sha,
+            subject: to_subject.as_deref(),
+        });
+        // When "after" is the checked-out commit, its code is what's in the editor.
+        let after_is_head = to.is_some_and(|t| {
+            history
+                .first()
+                .is_some_and(|head| head.sha.starts_with(t) || t.starts_with(&head.sha))
+        });
+        let instructions =
+            prompt::compare_prompt(&before, after.as_ref(), after_is_head, &files, focus);
+        let short = |sha: &str| sha.chars().take(7).collect::<String>();
+        let mut text = format!(
+            "Compare `{}` → {}",
+            short(from),
+            to.map_or("the working tree".to_owned(), |t| format!("`{}`", short(t)))
+        );
+        if let Some(focus) = focus.map(str::trim).filter(|f| !f.is_empty()) {
+            text.push_str(": ");
+            text.push_str(focus);
+        }
+        self.send(thread_id, &text, None, Some(instructions))
+    }
+
+    fn send(
+        &self,
+        thread_id: &str,
+        text: &str,
+        selection: Option<SelectionContext>,
+        agent_text: Option<String>,
+    ) -> Result<()> {
         let text = text.trim();
         if text.is_empty() {
             return Err(AgentError::Unsupported("Message is empty.".into()));
@@ -307,7 +490,9 @@ impl AgentHub {
             }
             *turn = TurnState {
                 running: true,
-                last_prompt: Some(format_user_message(text, selection.as_ref())),
+                last_prompt: Some(
+                    agent_text.unwrap_or_else(|| format_user_message(text, selection.as_ref())),
+                ),
                 used_resume_cursor: row.resume_cursor.is_some(),
                 ..TurnState::default()
             };
@@ -955,6 +1140,7 @@ impl Inner {
             model: row.model.clone(),
             effort: row.effort.clone(),
             mcp_url: self.mcp.get().map(|m| m.url_for(thread_id)),
+            env: Vec::new(),
         };
         let emitter = Emitter::new(thread_id.to_owned(), generation, self.events.clone());
         let session = Arc::new(Session::start(provider, config, emitter).await?);

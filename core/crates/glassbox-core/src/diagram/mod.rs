@@ -5,6 +5,10 @@
 //! layout: node frames, orthogonal edge routes, label positions, groups and playback steps. The
 //! Swift side only draws and animates what this module returns.
 //!
+//! A diagram can also compare two versions (`"before"` and `"after"` diagrams, e.g. two
+//! commits): [`compare`] lays them out side by side and marks what was added, removed or
+//! changed.
+//!
 //! Three layouts:
 //! - **flow**: a layered graph (architecture, request flows, flowcharts with decision diamonds,
 //!   feedback loops). Back edges are routed around the side, like a hand-drawn loop.
@@ -12,6 +16,7 @@
 //! - **sequence**: participants with lifelines and ordered messages between them.
 
 mod cards;
+mod compare;
 mod flow;
 mod sequence;
 mod spec;
@@ -37,6 +42,40 @@ pub enum DiagramKind {
     Flow,
     Cards,
     Sequence,
+}
+
+/// How a node or edge differs from the other version of a compare diagram (or what a
+/// change-focused diagram says changed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeMark {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// What happens to the data travelling along a step: drives the packet animation (a lock for
+/// encryption, splitting into fragments, a dropped packet…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepEffect {
+    Encrypt,
+    Decrypt,
+    Hash,
+    Sign,
+    Verify,
+    Compress,
+    Decompress,
+    Encode,
+    Decode,
+    Fragment,
+    Reassemble,
+    Drop,
+    Retry,
+    Query,
+    Write,
+    CacheHit,
+    CacheMiss,
+    Ack,
+    Broadcast,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +123,7 @@ pub struct NodeLayout {
     pub height: f64,
     /// Layer (flow), column (sequence) or reading order (cards). Drives the entrance animation.
     pub rank: u32,
+    pub change: Option<ChangeMark>,
 }
 
 impl NodeLayout {
@@ -111,6 +151,7 @@ pub struct EdgeLayout {
     pub arrow_end: bool,
     /// Order in which the edge draws in (and plays when there are no explicit steps).
     pub rank: u32,
+    pub change: Option<ChangeMark>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +179,11 @@ pub struct DiagramStep {
     pub nodes: Vec<String>,
     pub edges: Vec<String>,
     pub code: Option<CodeAnchor>,
+    /// What travels along the step's edges (e.g. `SYN`, `{user, password}`, `SELECT …`).
+    pub payload: Option<String>,
+    /// What the payload becomes on the way (e.g. `ciphertext`).
+    pub result: Option<String>,
+    pub effect: Option<StepEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,6 +200,8 @@ pub struct DiagramLayout {
     pub steps: Vec<DiagramStep>,
     /// Whether `steps` were written by the agent (`false`: derived from the edges).
     pub has_authored_steps: bool,
+    /// Two versions side by side (or stacked); see [`layout_fitting`].
+    pub is_compare: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -167,23 +215,48 @@ pub enum DiagramError {
 
 /// Parse a diagram description and lay it out.
 pub fn layout(source: &str) -> Result<DiagramLayout, DiagramError> {
-    let spec = spec::parse(source)?;
+    layout_fitting(source, None)
+}
+
+/// Like [`layout`], for a viewport of the given width / height ratio: a compare diagram puts
+/// its two versions side by side or one above the other, whichever shows them larger.
+pub fn layout_fitting(source: &str, aspect: Option<f64>) -> Result<DiagramLayout, DiagramError> {
+    let object = spec::parse_object(source)?;
+    if let Some((before, after)) = compare::sides(&object) {
+        return compare::layout(&object, before, after, aspect);
+    }
+    Ok(layout_spec(&spec::build(&object)?))
+}
+
+/// Lay out one parsed diagram.
+pub(crate) fn layout_spec(spec: &spec::Spec) -> DiagramLayout {
     let mut diagram = match spec.kind {
-        DiagramKind::Flow => flow::layout(&spec),
-        DiagramKind::Cards => cards::layout(&spec),
-        DiagramKind::Sequence => sequence::layout(&spec),
+        DiagramKind::Flow => flow::layout(spec),
+        DiagramKind::Cards => cards::layout(spec),
+        DiagramKind::Sequence => sequence::layout(spec),
     };
-    diagram.steps = spec::resolve_steps(&spec, &diagram);
+    for node in &mut diagram.nodes {
+        node.change = spec
+            .nodes
+            .iter()
+            .find(|n| n.id == node.id)
+            .and_then(|n| n.change);
+    }
+    for (edge, spec_edge) in diagram.edges.iter_mut().zip(&spec.edges) {
+        edge.change = spec_edge.change;
+    }
+    diagram.steps = spec::resolve_steps(spec, &diagram);
     diagram.has_authored_steps = !spec.steps.is_empty();
+    diagram.is_compare = false;
     normalize(&mut diagram);
-    Ok(diagram)
+    diagram
 }
 
 const MARGIN: f64 = 16.0;
 
 /// Shift everything so the content starts at `MARGIN`, and size the canvas to fit it, including
 /// edge labels.
-fn normalize(diagram: &mut DiagramLayout) {
+pub(crate) fn normalize(diagram: &mut DiagramLayout) {
     let mut min = Point::new(f64::INFINITY, f64::INFINITY);
     let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut include = |x0: f64, y0: f64, x1: f64, y1: f64| {

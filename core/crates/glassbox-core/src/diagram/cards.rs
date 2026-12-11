@@ -68,6 +68,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         width: total_w,
         height: header_h,
         rank: 0,
+        change: None,
     }];
     let mut guides = Vec::new();
     if children.is_empty() {
@@ -99,6 +100,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
             width: card_w,
             height: card_h,
             rank: 1 + k as u32,
+            change: None,
         });
     }
 
@@ -144,5 +146,6 @@ fn finish(spec: &Spec, nodes: Vec<NodeLayout>, guides: Vec<GuideLayout>) -> Diag
         guides,
         steps: Vec::new(),
         has_authored_steps: false,
+        is_compare: false,
     }
 }

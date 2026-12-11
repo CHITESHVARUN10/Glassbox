@@ -155,7 +155,7 @@ struct DiagramCard: View {
     }
 
     private func select(_ node: DiagramNode) {
-        if let code = node.code {
+        if let code = node.code, !code.isHistorical {
             openURL(code.fileReference.url)
         }
         if let step = player.steps.firstIndex(where: { $0.nodes.contains(node.id) }) {
@@ -283,8 +283,11 @@ struct StepCaption: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
+                if step.hasPacket {
+                    PacketLine(step: step)
+                }
                 if let code = step.code {
-                    Text(code.fileReference.label)
+                    Text(code.displayLabel)
                         .font(.caption.monospaced())
                         .foregroundStyle(.tint)
                 }
@@ -364,7 +367,9 @@ struct DiagramPresentation: Identifiable {
 struct DiagramPanel: View {
     let presentation: DiagramPresentation
     @Bindable var workspace: WorkspaceModel
-    private var layout: DiagramLayout { presentation.layout }
+    /// A compare diagram laid out again for the canvas's shape (side by side or stacked).
+    @State private var fitted: (aspect: Double, layout: DiagramLayout)?
+    private var layout: DiagramLayout { fitted?.layout ?? presentation.layout }
 
     @Environment(ThemeStore.self) private var themeStore
     @State private var player = DiagramPlayer()
@@ -408,7 +413,7 @@ struct DiagramPanel: View {
         .onAppear {
             player.steps = layout.steps
             player.onStep = { step in
-                guard let code = step.code else { return }
+                guard let code = step.code, !code.isHistorical else { return }
                 let reference = code.fileReference
                 Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
             }
@@ -444,7 +449,25 @@ struct DiagramPanel: View {
             }
             .scrollIndicators(.automatic)
         }
+        .onGeometryChange(for: Double.self) { proxy in
+            // Quarter steps, so resizing doesn't re-lay out on every frame.
+            let size = proxy.size
+            guard size.height > 0 else { return 1.6 }
+            return (Double(size.width / size.height) * 4).rounded() / 4
+        } action: { aspect in
+            fit(to: aspect)
+        }
         .overlay(alignment: .bottomTrailing) { zoomControls.padding(12) }
+        .overlay(alignment: .bottomLeading) {
+            if layout.hasChanges { ChangeLegend().padding(12) }
+        }
+    }
+
+    private func fit(to aspect: Double) {
+        guard presentation.layout.isCompare, aspect > 0, fitted?.aspect != aspect,
+              case .ready(let layout) = layoutDiagramFitting(source: presentation.source, aspect: aspect)
+        else { return }
+        fitted = (aspect, layout)
     }
 
     private var focus: EditorFocus? {
@@ -457,7 +480,8 @@ struct DiagramPanel: View {
         if let step = player.steps.firstIndex(where: { $0.nodes.contains(node.id) }) {
             player.go(to: step)
         }
-        if let reference = node.code?.fileReference {
+        if let code = node.code, !code.isHistorical {
+            let reference = code.fileReference
             Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
         }
     }
@@ -617,11 +641,14 @@ private struct StepCard: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if step.hasPacket {
+                        PacketLine(step: step)
+                    }
                     if let code = step.code {
                         if isCurrent {
                             CodeSnippet(anchor: code, workspace: workspace)
                         } else {
-                            Text(code.fileReference.label)
+                            Text(code.displayLabel)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.tint)
                         }
@@ -652,21 +679,28 @@ private struct CodeSnippet: View {
         let reference = anchor.fileReference
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(reference.label)
+                Text(anchor.displayLabel)
                     .font(.caption.monospaced())
                     .foregroundStyle(.tint)
                     .lineLimit(1)
                     .truncationMode(.head)
                 Spacer()
-                Button {
-                    workspace.diagramShowsCode = true
-                    Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
-                } label: {
-                    Label("Open", systemImage: "arrow.up.forward.square")
+                if anchor.isHistorical {
+                    Label("Earlier version", systemImage: "clock.arrow.circlepath")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("These lines are from commit \(anchor.revision ?? ""), not the current files")
+                } else {
+                    Button {
+                        workspace.diagramShowsCode = true
+                        Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
+                    } label: {
+                        Label("Open", systemImage: "arrow.up.forward.square")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Show this code in the editor under the diagram")
                 }
-                .buttonStyle(.borderless)
-                .help("Show this code in the editor under the diagram")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -692,8 +726,72 @@ private struct CodeSnippet: View {
         }
         .background(Color(nsColor: themeStore.theme.editorBackground).opacity(0.9), in: .rect(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
-        .task(id: reference) {
-            lines = await workspace.snippet(path: reference.path, lines: reference.lines) ?? []
+        .task(id: anchor) {
+            lines = await workspace.snippet(path: reference.path, lines: reference.lines, revision: anchor.revision) ?? []
         }
+    }
+}
+
+/// What a step carries: `[🔒 Encrypt]  GET /orders → TLS record`.
+struct PacketLine: View {
+    let step: DiagramStep
+    @Environment(ThemeStore.self) private var themeStore
+
+    var body: some View {
+        let isDark = themeStore.theme.isDark
+        let color = step.effect?.colorName.flatMap { DiagramPalette.color($0, isDark: isDark) } ?? Color.accentColor
+        HStack(spacing: 6) {
+            if let effect = step.effect {
+                Label(effect.title, systemImage: effect.symbolName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(color.opacity(0.14), in: .capsule)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if let payload = step.payload {
+                Text(payload)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if let result = step.result {
+                Image(systemName: "arrow.right")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Text(result)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Key for compare diagrams' change marks.
+private struct ChangeLegend: View {
+    @Environment(ThemeStore.self) private var themeStore
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach([DiagramChange.added, .changed, .removed], id: \.self) { change in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(DiagramPalette.color(change.colorName, isDark: themeStore.theme.isDark) ?? .secondary)
+                        .frame(width: 7, height: 7)
+                    Text(change.label)
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .glassSurface(in: .capsule)
     }
 }

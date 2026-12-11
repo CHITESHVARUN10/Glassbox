@@ -73,6 +73,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
             width: sizes[i].0,
             height: sizes[i].1,
             rank: i as u32,
+            change: None,
         })
         .collect();
 
@@ -117,6 +118,7 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
             arrow_start: e.bidirectional,
             arrow_end: true,
             rank: i as u32,
+            change: None,
         });
     }
     let bottom = y + 8.0;
@@ -140,5 +142,6 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         guides,
         steps: Vec::new(),
         has_authored_steps: false,
+        is_compare: false,
     }
 }

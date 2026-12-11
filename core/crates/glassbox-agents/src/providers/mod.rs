@@ -4,6 +4,7 @@
 pub mod acp;
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 
 use std::{
     path::PathBuf,
@@ -37,6 +38,8 @@ pub(crate) struct SessionConfig {
     pub effort: Option<String>,
     /// URL of Glassbox's MCP server for this thread (streamable HTTP), attached to the session.
     pub mcp_url: Option<String>,
+    /// Extra environment variables for the agent process.
+    pub env: Vec<(String, String)>,
 }
 
 /// Name of Glassbox's own MCP server in every agent's tool list.
@@ -181,6 +184,7 @@ pub(crate) fn spawn_child(config: &SessionConfig, args: &[String]) -> Result<Spa
         .args(args)
         .current_dir(&config.cwd)
         .env("PATH", &config.env_path)
+        .envs(config.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -246,6 +250,7 @@ pub(crate) async fn list_models(
             Provider::ClaudeCode => claude::list_models(&config).await,
             // ACP reports models per session; nothing to list up front.
             Provider::Antigravity => Ok(Vec::new()),
+            Provider::OpenCode => opencode::list_models(&config).await,
         }
     })
     .await
@@ -272,6 +277,12 @@ impl Session {
                 Session::Claude(claude::ClaudeSession::start(config, emitter).await?)
             }
             Provider::Antigravity => {
+                let args = vec!["acp".to_owned()];
+                Session::Acp(acp::AcpSession::start(config, args, emitter).await?)
+            }
+            Provider::OpenCode => {
+                let mut config = config;
+                config.env.extend(opencode::environment(config.level));
                 let args = vec!["acp".to_owned()];
                 Session::Acp(acp::AcpSession::start(config, args, emitter).await?)
             }

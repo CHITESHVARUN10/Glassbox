@@ -248,6 +248,7 @@ private struct ModelPickerPanel: View {
         case .provider(let provider):
             let status = center.status(of: provider)
             if let status, !status.ready { return status.note ?? "\(provider.displayName) isn't available." }
+            if let error = center.modelErrors[provider] { return "Couldn't load models: \(error)" }
             return "Loading models…"
         }
     }

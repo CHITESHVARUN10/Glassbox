@@ -41,7 +41,7 @@ macro_rules! mirror_enum {
     };
 }
 
-mirror_enum!(AgentProvider <=> a::Provider { Codex, ClaudeCode, Antigravity });
+mirror_enum!(AgentProvider <=> a::Provider { Codex, ClaudeCode, Antigravity, OpenCode });
 mirror_enum!(
     /// How much the agent may do without asking.
     PermissionLevel <=> a::PermissionLevel { Explain, Ask, AutoEdit, FullAccess }
@@ -350,6 +350,38 @@ impl From<a::AgentThread> for AgentThread {
             resume_cursor: t.resume_cursor,
             created_at: t.created_at,
             updated_at: t.updated_at,
+        }
+    }
+}
+
+/// A session started outside Glassbox (e.g. in a terminal) for a project's folder.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExternalSession {
+    pub provider: AgentProvider,
+    pub session_id: String,
+    pub title: String,
+    /// Unix seconds.
+    pub updated_at: i64,
+}
+
+impl From<a::ExternalSession> for ExternalSession {
+    fn from(s: a::ExternalSession) -> Self {
+        Self {
+            provider: s.provider.into(),
+            session_id: s.session_id,
+            title: s.title,
+            updated_at: s.updated_at,
+        }
+    }
+}
+
+impl From<ExternalSession> for a::ExternalSession {
+    fn from(s: ExternalSession) -> Self {
+        Self {
+            provider: s.provider.into(),
+            session_id: s.session_id,
+            title: s.title,
+            updated_at: s.updated_at,
         }
     }
 }

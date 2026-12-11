@@ -28,8 +28,8 @@ use crate::{
     prompt::GLASSBOX_INSTRUCTIONS,
     rpc::{Incoming, RpcClient},
     types::{
-        ItemContent, ItemStatus, PermissionDecision, ToolKind, TranscriptItem, TurnOutcome,
-        now_millis,
+        ItemContent, ItemStatus, PermissionDecision, PermissionLevel, ToolKind, TranscriptItem,
+        TurnOutcome, now_millis,
     },
 };
 
@@ -37,6 +37,8 @@ use crate::{
 struct ToolState {
     tool: ToolKind,
     title: String,
+    /// What the transcript shows instead of `title` (never used for permission prompts).
+    label: Option<String>,
     detail: Option<String>,
     output: Option<String>,
     status: ItemStatus,
@@ -107,6 +109,7 @@ impl AcpSession {
         };
 
         let mut resumed = None;
+        let mut session_info = Value::Null;
         if let Some(cursor) = config.resume_cursor.as_ref().filter(|_| can_load) {
             state.lock().unwrap().replaying = true;
             let result = rpc
@@ -117,7 +120,10 @@ impl AcpSession {
                 .await;
             state.lock().unwrap().replaying = false;
             match result {
-                Ok(_) => resumed = Some(cursor.clone()),
+                Ok(response) => {
+                    resumed = Some(cursor.clone());
+                    session_info = response;
+                }
                 Err(error) => {
                     tracing::warn!(%error, "ACP session/load failed; starting a new session");
                     emitter.emit(ProviderEvent::Notice(
@@ -147,10 +153,12 @@ impl AcpSession {
                         AgentError::Protocol("session/new returned no sessionId".into())
                     })?
                     .to_owned();
+                session_info = response;
                 (id, true)
             }
         };
         emitter.emit(ProviderEvent::ResumeCursor(session_id.clone()));
+        apply_config(&rpc, &session_id, &session_info, &config, &emitter).await;
 
         Ok(Self {
             rpc,
@@ -213,6 +221,103 @@ impl AcpSession {
 
     pub(crate) async fn shutdown(&self) {
         let _ = self.child.lock().await.kill().await;
+    }
+}
+
+/// Choose the thread's model, effort and mode through ACP session config options (OpenCode
+/// reports `model`, `thought_level` and `mode` options), and report what's in use.
+async fn apply_config(
+    rpc: &RpcClient,
+    session_id: &str,
+    info: &Value,
+    config: &SessionConfig,
+    emitter: &Emitter,
+) {
+    let mut options = info["configOptions"].clone();
+    if !options.is_array() {
+        return;
+    }
+    let wanted = [
+        ("model", config.model.clone()),
+        ("thought_level", config.effort.clone()),
+        ("mode", None),
+    ];
+    for (category, value) in wanted {
+        let Some(option) = config_option(&options, category).cloned() else {
+            continue;
+        };
+        let values = option_values(&option);
+        let value = match category {
+            // OpenCode's read-only "plan" agent for Explain, its default "build" agent otherwise.
+            "mode" if values.iter().any(|v| v == "plan") && values.iter().any(|v| v == "build") => {
+                Some(
+                    if config.level == PermissionLevel::Explain {
+                        "plan"
+                    } else {
+                        "build"
+                    }
+                    .to_owned(),
+                )
+            }
+            _ => value,
+        };
+        let Some(value) = value else { continue };
+        if option["currentValue"].as_str() == Some(value.as_str()) || !values.contains(&value) {
+            continue;
+        }
+        let result = rpc
+            .request(
+                "session/set_config_option",
+                json!({ "sessionId": session_id, "configId": option["id"], "value": value }),
+            )
+            .await;
+        match result {
+            Ok(response) if response["configOptions"].is_array() => {
+                options = response["configOptions"].clone();
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, category, "ACP set_config_option failed"),
+        }
+    }
+    report_config(&options, emitter);
+}
+
+fn config_option<'a>(options: &'a Value, category: &str) -> Option<&'a Value> {
+    options.as_array()?.iter().find(|o| {
+        o["category"].as_str() == Some(category)
+            || (o["category"].is_null() && o["id"].as_str() == Some(category))
+    })
+}
+
+/// Values of a select option, flattening grouped options.
+fn option_values(option: &Value) -> Vec<String> {
+    let mut values = Vec::new();
+    for entry in option["options"].as_array().into_iter().flatten() {
+        if let Some(value) = entry["value"].as_str() {
+            values.push(value.to_owned());
+        }
+        for nested in entry["options"].as_array().into_iter().flatten() {
+            if let Some(value) = nested["value"].as_str() {
+                values.push(value.to_owned());
+            }
+        }
+    }
+    values
+}
+
+fn report_config(options: &Value, emitter: &Emitter) {
+    let current = |category: &str| {
+        config_option(options, category)
+            .and_then(|o| o["currentValue"].as_str())
+            .filter(|v| !v.is_empty() && *v != "default")
+            .map(str::to_owned)
+    };
+    let model = current("model");
+    if model.is_some() {
+        emitter.emit(ProviderEvent::ModelInUse {
+            model,
+            effort: current("thought_level"),
+        });
     }
 }
 
@@ -299,6 +404,7 @@ fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: 
                     .or_insert_with(|| ToolState {
                         tool: ToolKind::Other,
                         title: "Tool call".into(),
+                        label: None,
                         detail: None,
                         output: None,
                         status: ItemStatus::InProgress,
@@ -306,11 +412,17 @@ fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: 
                 if let Some(kind) = update["kind"].as_str() {
                     entry.tool = tool_kind(kind);
                 }
-                if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty()) {
+                // Later updates may carry only the tool's kind ("execute"); keep a specific title.
+                if let Some(title) = update["title"].as_str().filter(|t| !t.is_empty())
+                    && (entry.title == "Tool call" || !is_kind_word(title))
+                {
                     entry.title = title.to_owned();
                 }
                 if is_glassbox_tool_title(&entry.title) {
                     entry.tool = ToolKind::Read;
+                }
+                if let Some(label) = code_tool_label(&update["rawInput"]) {
+                    entry.label = Some(label);
                 }
                 if let Some(path) = update["locations"][0]["path"].as_str() {
                     entry.detail = Some(relative(path, root));
@@ -327,11 +439,16 @@ fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: 
                 }
                 entry.clone()
             };
+            let (tool, title) = match snapshot.label {
+                Some(label) if is_glassbox_tool_title(&label) => (ToolKind::Read, label),
+                Some(label) => (snapshot.tool, label),
+                None => (snapshot.tool, snapshot.title),
+            };
             emitter.item(TranscriptItem {
                 id: id.to_owned(),
                 content: ItemContent::ToolCall {
-                    tool: snapshot.tool,
-                    title: snapshot.title,
+                    tool,
+                    title,
                     detail: snapshot.detail,
                     output: snapshot.output,
                 },
@@ -339,6 +456,7 @@ fn handle_update(update: &Value, emitter: &Emitter, state: &Mutex<State>, root: 
                 created_at: now_millis(),
             });
         }
+        "config_option_update" => report_config(&update["configOptions"], emitter),
         "usage_update" => {
             if let Some(used) = update["used"].as_u64() {
                 emitter.emit(ProviderEvent::ContextUsage {
@@ -366,7 +484,50 @@ fn agent_own_file(path: &str) -> Option<String> {
     std::fs::read_to_string(file).ok()
 }
 
-fn tool_kind(kind: &str) -> ToolKind {
+/// OpenCode runs MCP tools through a code tool titled "execute" whose input is like
+/// `return await tools.glassbox.check_diagram({…})`. Names the tools that code calls
+/// ("glassbox/check_diagram"), for display only: the code itself may do anything.
+pub(crate) fn code_tool_label(raw_input: &Value) -> Option<String> {
+    let code = raw_input["code"].as_str()?;
+    let ident_len = |s: &str| {
+        s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(s.len())
+    };
+    let mut names: Vec<String> = Vec::new();
+    for (start, _) in code.match_indices("tools.") {
+        let preceded = code[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        if preceded {
+            continue;
+        }
+        let rest = &code[start + "tools.".len()..];
+        let server = ident_len(rest);
+        let Some(after) = rest[server..].strip_prefix('.').filter(|_| server > 0) else {
+            continue;
+        };
+        let tool = ident_len(after);
+        if tool == 0 {
+            continue;
+        }
+        let name = format!("{}/{}", &rest[..server], &after[..tool]);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// A bare ACP tool kind, which says less than any real title.
+fn is_kind_word(title: &str) -> bool {
+    matches!(
+        title,
+        "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "other"
+    )
+}
+
+pub(crate) fn tool_kind(kind: &str) -> ToolKind {
     match kind {
         "read" => ToolKind::Read,
         "edit" => ToolKind::Edit,
@@ -380,7 +541,7 @@ fn tool_kind(kind: &str) -> ToolKind {
     }
 }
 
-fn tool_output(content: &Value, root: &Path) -> Option<String> {
+pub(crate) fn tool_output(content: &Value, root: &Path) -> Option<String> {
     let parts: Vec<String> = content
         .as_array()?
         .iter()
@@ -395,7 +556,7 @@ fn tool_output(content: &Value, root: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| clip(&parts.join("\n"), 4000))
 }
 
-fn relative(path: &str, root: &Path) -> String {
+pub(crate) fn relative(path: &str, root: &Path) -> String {
     Path::new(path)
         .strip_prefix(root)
         .map(|p| p.to_string_lossy().into_owned())
@@ -563,6 +724,23 @@ mod tests {
         assert_eq!(slice_lines(text, Some(4), None), "d\n");
     }
 
+    #[test]
+    fn names_tools_called_from_code() {
+        let label = |code: &str| code_tool_label(&json!({ "code": code }));
+        assert_eq!(
+            label("return await tools.glassbox.check_diagram({source: \"{}\"})").as_deref(),
+            Some("glassbox/check_diagram")
+        );
+        assert_eq!(
+            label("await tools.a.x(); await tools.b.y(); tools.a.x()").as_deref(),
+            Some("a/x, b/y")
+        );
+        assert_eq!(label("mytools.a.x(); tools.(1)"), None);
+        assert_eq!(code_tool_label(&json!({})), None);
+        assert!(!is_kind_word("Read main.rs"));
+        assert!(is_kind_word("execute"));
+    }
+
     /// ACP round trip against OpenCode (`opencode acp`), which speaks the same protocol as
     /// `agy acp`. Run with `cargo test -p glassbox-agents acp_live -- --ignored --nocapture`.
     #[tokio::test]
@@ -584,6 +762,7 @@ mod tests {
             model: None,
             effort: None,
             mcp_url: None,
+            env: Vec::new(),
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
         let session =

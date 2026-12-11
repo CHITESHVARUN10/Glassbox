@@ -624,7 +624,11 @@ fn relative(path: &str, cwd: &str) -> String {
 }
 
 /// Claude Code tool → (kind, title, detail).
-fn describe_tool(name: &str, input: &Value, cwd: &str) -> (ToolKind, String, Option<String>) {
+pub(crate) fn describe_tool(
+    name: &str,
+    input: &Value,
+    cwd: &str,
+) -> (ToolKind, String, Option<String>) {
     let path = input["file_path"]
         .as_str()
         .or_else(|| input["notebook_path"].as_str())

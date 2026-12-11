@@ -8,6 +8,7 @@
 //! | Codex       | `codex app-server` (JSON-RPC over stdio)              | [`providers::codex`]      |
 //! | Claude Code | `claude -p` stream-json + host permission prompts     | [`providers::claude`]     |
 //! | Antigravity | `agy acp` (Agent Client Protocol, JSON-RPC 2.0)       | [`providers::acp`]        |
+//! | OpenCode    | `opencode acp` (ACP) + permission config per level    | [`providers::opencode`]   |
 //!
 //! [`AgentHub`] owns the processes, translates each protocol into one [`AgentEvent`] stream,
 //! applies Glassbox's [`PermissionLevel`]s, and persists threads (with the provider's resume
@@ -21,11 +22,13 @@ mod prompt;
 pub mod providers;
 mod rpc;
 mod runner;
+mod sessions;
 mod types;
 
 pub use env::ShellEnvironment;
 pub use hub::{AgentHub, EventSink};
 pub use policy::{command_matches, is_read_only_command, suggest_rule};
+pub use sessions::ExternalSession;
 pub use types::*;
 
 /// Errors from the agent layer.

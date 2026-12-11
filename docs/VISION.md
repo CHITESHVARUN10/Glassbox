@@ -4,7 +4,7 @@
 > system works: animated architecture and request-flow diagrams, linked both ways to the exact
 > lines of code responsible, driven by the coding agents you already use.
 
-Status: milestones 1–3 done, milestone 4 (polish) next. License: **Apache-2.0**.
+Status: milestones 1–5 done. License: **Apache-2.0**.
 
 ---
 
@@ -39,8 +39,8 @@ Status: milestones 1–3 done, milestone 4 (polish) next. License: **Apache-2.0*
 ### 3.1 Projects
 - Local folder (with or without git) or git clone.
 - Several chat threads per project, like T3 Code.
-- *Later:* git-aware explanations, e.g. "how did this flow change between commit A and B?", with
-  diagrams of both versions side by side.
+- Git-aware explanations: "how did this flow change between commit A and B?", with diagrams of
+  both versions side by side (**Compare Versions**).
 
 ### 3.2 Native editor
 - SwiftUI shell + TextKit 2 view, with **tree-sitter** (in Rust) for highlighting, folding and
@@ -60,7 +60,7 @@ Rule: for each provider, use the **richest officially supported** integration; o
 | Codex | ✅ | `codex app-server` (JSON-RPC over stdio) | OpenAI's documented integration surface (what T3 Code uses): `thread/start/resume/fork`, approvals, rate limits |
 | Claude Code | ✅ | user's own `claude` CLI in headless stream-json mode (the same engine the Agent SDK drives) | `--resume`, `--permission-mode`, `--mcp-config`, permission prompts routed to our MCP server. **Terms need checking, see below.** |
 | Antigravity | ✅ | `agy acp` | official ACP since agy v1.5.0 (Nov 2026) |
-| OpenCode | later | `opencode acp` | native ACP |
+| OpenCode | ✅ | `opencode acp` | native ACP; models from `opencode models`, permissions through `OPENCODE_CONFIG_CONTENT` |
 
 - Rust `Provider` trait so the UI never knows which protocol is underneath.
 - **We never touch credentials.** Each CLI uses its own login. Glassbox only launches the binary
@@ -107,7 +107,9 @@ Rule: for each provider, use the **richest officially supported** integration; o
   `~/.claude/projects/...`). We only store a *resume cursor* (the provider's session/thread id)
   per thread in SQLite, which is how T3 Code does it. So a thread started in the app can also be
   resumed from the terminal (`codex resume`, `claude --resume`), and the other way round.
-- *Later:* import existing terminal sessions for that folder into the app.
+- **Continue a terminal session:** list each agent's sessions for the folder (Codex `thread/list`,
+  Claude Code's `~/.claude/projects` files, ACP `session/list`), import one's history, and keep
+  going in the same session.
 - If resume fails, offer a fresh session seeded with a summary.
 - Show context-window usage and a **Compact** button (where the provider supports it).
 
@@ -130,7 +132,7 @@ Rust core (static lib / xcframework)
   ├─ mcp/         built-in "explain tools" MCP server → events to the UI
   ├─ scene/       scene format types + validation
   ├─ index/       tree-sitter parsing, symbols, file watching (notify)
-  ├─ vcs/         git via gix: clone, status, history, diff (later)
+  ├─ vcs/         git CLI: clone, history, changed files, file at a commit
   └─ store/       SQLite: projects, threads, resume cursors, scenes, usage snapshots
 ```
 
@@ -152,8 +154,15 @@ Rust core (static lib / xcframework)
    with a walkthrough column, grouped tool activity, a usage gauge, and DMG packaging.
    Auto-update (Sparkle) is deferred until there's a Developer ID, notarization and a place to
    host the appcast.
-5. **Later:** OpenCode, git commit comparison, importing terminal sessions, domain animation
-   templates (networking, crypto, DB queries, …).
+5. ✅ **More:** OpenCode over ACP (model list, model/effort/plan-mode config options, permission
+   levels through inline config); **Compare Versions** (pick two commits or a commit and the
+   working tree; the agent reads the diff and writes a `{"before": …, "after": …}` diagram that
+   Rust lays out side by side or stacked to fit the canvas, marks added/removed/changed nodes and
+   edges, and walks through the changes; anchors on the old side open the file at that commit);
+   **Continue a Terminal Session** for Codex, Claude Code, Antigravity and OpenCode; and domain
+   templates: node `role` presets (client, server, database, cache, queue, key, hash, router, …)
+   and step packets (`payload` → `result`) with 19 animated effects (encrypt, hash, sign, verify,
+   compress, fragment, reassemble, drop, retry, query, cache hit/miss, ack, broadcast, …).
 
 ## 6. Open questions
 - See the latest chat.

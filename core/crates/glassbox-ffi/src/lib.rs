@@ -77,6 +77,7 @@ impl From<CoreError> for GlassboxError {
             CoreError::BinaryFile => Self::BinaryFile { message },
             CoreError::Highlight(_)
             | CoreError::Checkpoint(_)
+            | CoreError::Git(_)
             | CoreError::Io(_)
             | CoreError::Database(_) => Self::Internal { message },
         }
@@ -304,6 +305,65 @@ impl From<highlight::HighlightSpan> for HighlightSpan {
 
 /// Version of the Rust core, for About / diagnostics.
 /// A sensible "always allow" rule for a command (`cargo test --lib` → `cargo test *`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GitCommit {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub author: String,
+    /// Unix seconds.
+    pub timestamp: i64,
+}
+
+impl From<glassbox_core::vcs::Commit> for GitCommit {
+    fn from(c: glassbox_core::vcs::Commit) -> Self {
+        Self {
+            sha: c.sha,
+            short_sha: c.short_sha,
+            subject: c.subject,
+            author: c.author,
+            timestamp: c.timestamp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GitChangeStatus {
+    Added,
+    Deleted,
+    Modified,
+    Renamed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GitChangedFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: GitChangeStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+}
+
+impl From<glassbox_core::vcs::ChangedFile> for GitChangedFile {
+    fn from(f: glassbox_core::vcs::ChangedFile) -> Self {
+        use glassbox_core::vcs::ChangeStatus as S;
+        Self {
+            path: f.path,
+            old_path: f.old_path,
+            status: match f.status {
+                S::Added => GitChangeStatus::Added,
+                S::Deleted => GitChangeStatus::Deleted,
+                S::Modified => GitChangeStatus::Modified,
+                S::Renamed => GitChangeStatus::Renamed,
+            },
+            additions: f.additions,
+            deletions: f.deletions,
+            binary: f.binary,
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn suggest_command_rule(command: String) -> String {
     glassbox_agents::suggest_rule(&command)
@@ -430,6 +490,41 @@ impl GlassboxEngine {
 
     // ---- Agents -----------------------------------------------------------------------
 
+    /// Recent commits on the project's current branch, newest first (empty if not a git repo).
+    pub fn commits(&self, project_id: String, limit: u32) -> FfiResult<Vec<GitCommit>> {
+        Ok(self
+            .inner
+            .commits(&project_id, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Files that differ between two commits (`to` = `None`: the working tree).
+    pub fn changed_files(
+        &self,
+        project_id: String,
+        from: String,
+        to: Option<String>,
+    ) -> FfiResult<Vec<GitChangedFile>> {
+        Ok(self
+            .inner
+            .changed_files(&project_id, &from, to.as_deref())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// A file's text at a commit, or `None` if it didn't exist there.
+    pub fn file_at_commit(
+        &self,
+        project_id: String,
+        commit: String,
+        relative_path: String,
+    ) -> FfiResult<Option<String>> {
+        Ok(self.inner.file_at(&project_id, &commit, &relative_path)?)
+    }
+
     /// Receive agent events. Replaces any previous listener.
     pub fn set_agent_listener(&self, listener: Arc<dyn AgentEventListener>) {
         self.agents
@@ -472,6 +567,31 @@ impl GlassboxEngine {
                 model,
                 effort,
             )?
+            .into())
+    }
+
+    /// Sessions for the project's folder started outside Glassbox (terminal, other apps),
+    /// newest first. Blocking: asks each installed agent.
+    pub fn external_agent_sessions(&self, project_id: String) -> FfiResult<Vec<ExternalSession>> {
+        Ok(self
+            .agents
+            .external_sessions(&project_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Import an outside session as a thread (history included); the next message continues
+    /// the same session. Blocking.
+    pub fn import_agent_session(
+        &self,
+        project_id: String,
+        session: ExternalSession,
+        permission_level: PermissionLevel,
+    ) -> FfiResult<AgentThread> {
+        Ok(self
+            .agents
+            .import_session(&project_id, session.into(), permission_level.into())?
             .into())
     }
 
@@ -518,6 +638,20 @@ impl GlassboxEngine {
         Ok(self
             .agents
             .send_message(&thread_id, &text, selection.map(Into::into))?)
+    }
+
+    /// Ask the thread's agent how the project changed between two commits (`to` = `None`: the
+    /// working tree), with a before/after diagram.
+    pub fn compare_commits(
+        &self,
+        thread_id: String,
+        from: String,
+        to: Option<String>,
+        focus: Option<String>,
+    ) -> FfiResult<()> {
+        Ok(self
+            .agents
+            .compare_commits(&thread_id, &from, to.as_deref(), focus.as_deref())?)
     }
 
     pub fn interrupt_agent(&self, thread_id: String) {

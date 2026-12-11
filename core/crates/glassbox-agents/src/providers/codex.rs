@@ -49,7 +49,7 @@ fn native_settings(level: PermissionLevel) -> (&'static str, &'static str) {
 }
 
 /// `initialize` + `initialized` handshake.
-async fn handshake(rpc: &RpcClient, stderr: &StderrTail) -> Result<()> {
+pub(crate) async fn handshake(rpc: &RpcClient, stderr: &StderrTail) -> Result<()> {
     let init = rpc
         .request(
             "initialize",
@@ -438,7 +438,7 @@ fn status_of(value: &Value, completed: bool) -> ItemStatus {
 }
 
 /// Codex `ThreadItem` → transcript item. User messages are recorded by the hub itself.
-fn convert_item(item: &Value, completed: bool) -> Option<TranscriptItem> {
+pub(crate) fn convert_item(item: &Value, completed: bool) -> Option<TranscriptItem> {
     let id = item["id"].as_str()?.to_owned();
     let default_status = if completed {
         ItemStatus::Completed

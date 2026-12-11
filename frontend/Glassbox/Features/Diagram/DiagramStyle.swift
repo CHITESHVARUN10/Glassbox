@@ -214,8 +214,19 @@ extension CodeAnchor {
         FileReference(path: path, lines: startLine.map { Int($0)...Int(max(endLine ?? $0, $0)) })
     }
 
+    /// Points into an older commit (a compare diagram's "before" side), not the current files.
+    var isHistorical: Bool { revision != nil }
+
+    /// `src/a.rs:10-20 @ a1b2c3d` for historical anchors.
+    var displayLabel: String {
+        guard let revision else { return fileReference.label }
+        return "\(fileReference.label) @ \(revision.prefix(7))"
+    }
+
     /// Whether this anchor covers `line` of `path` (paths compared from the project root).
+    /// Historical anchors never match: their line numbers are from another version.
     func contains(path other: String, line: Int) -> Bool {
+        guard revision == nil else { return false }
         let mine = path.hasPrefix("./") ? String(path.dropFirst(2)) : path
         guard mine == other || other.hasSuffix("/" + mine) || mine.hasSuffix("/" + other) else { return false }
         guard let start = startLine else { return true }
@@ -231,4 +242,112 @@ extension DiagramKind {
         case .sequence: "arrow.left.arrow.right"
         }
     }
+}
+
+extension DiagramLayout {
+    /// Whether any part is marked added, removed or changed (compare diagrams).
+    var hasChanges: Bool {
+        nodes.contains { $0.change != nil } || edges.contains { $0.change != nil }
+    }
+}
+
+extension DiagramChange {
+    var label: String {
+        switch self {
+        case .added: "New"
+        case .removed: "Removed"
+        case .changed: "Changed"
+        }
+    }
+
+    var colorName: String {
+        switch self {
+        case .added: "green"
+        case .removed: "red"
+        case .changed: "orange"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .added: "plus"
+        case .removed: "minus"
+        case .changed: "pencil"
+        }
+    }
+}
+
+extension DiagramEffect {
+    var title: String {
+        switch self {
+        case .encrypt: "Encrypt"
+        case .decrypt: "Decrypt"
+        case .hash: "Hash"
+        case .sign: "Sign"
+        case .verify: "Verify"
+        case .compress: "Compress"
+        case .decompress: "Decompress"
+        case .encode: "Encode"
+        case .decode: "Decode"
+        case .fragment: "Fragment"
+        case .reassemble: "Reassemble"
+        case .drop: "Dropped"
+        case .retry: "Retry"
+        case .query: "Query"
+        case .write: "Write"
+        case .cacheHit: "Cache hit"
+        case .cacheMiss: "Cache miss"
+        case .ack: "Acknowledge"
+        case .broadcast: "Broadcast"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .encrypt: "lock.fill"
+        case .decrypt: "lock.open.fill"
+        case .hash: "number"
+        case .sign: "signature"
+        case .verify: "checkmark.seal.fill"
+        case .compress: "arrow.down.right.and.arrow.up.left"
+        case .decompress: "arrow.up.left.and.arrow.down.right"
+        case .encode: "curlybraces"
+        case .decode: "text.alignleft"
+        case .fragment: "square.split.2x1"
+        case .reassemble: "square.on.square"
+        case .drop: "xmark"
+        case .retry: "arrow.clockwise"
+        case .query: "magnifyingglass"
+        case .write: "square.and.arrow.down"
+        case .cacheHit: "bolt.fill"
+        case .cacheMiss: "bolt.slash"
+        case .ack: "checkmark"
+        case .broadcast: "dot.radiowaves.left.and.right"
+        }
+    }
+
+    /// The packet's color while (or after) the effect applies; nil keeps the edge's color.
+    var colorName: String? {
+        switch self {
+        case .encrypt, .decrypt, .hash, .sign: "purple"
+        case .verify, .ack, .cacheHit: "green"
+        case .drop: "red"
+        case .retry, .cacheMiss: "orange"
+        case .compress, .decompress, .encode, .decode: "teal"
+        case .query, .write, .fragment, .reassemble, .broadcast: nil
+        }
+    }
+
+    /// Whether the payload turns into something else on the way (label and color switch
+    /// halfway).
+    var transforms: Bool {
+        switch self {
+        case .encrypt, .decrypt, .hash, .sign, .compress, .decompress, .encode, .decode: true
+        default: false
+        }
+    }
+}
+
+extension DiagramStep {
+    var hasPacket: Bool { payload != nil || effect != nil }
 }

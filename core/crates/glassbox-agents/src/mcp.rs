@@ -277,8 +277,8 @@ pub(crate) const TOOL_NAMES: &[&str] = &[
     "show_diagram",
 ];
 
-/// Is a tool title such as "MCP Tool check_diagram", "glassbox/show_diagram" or
-/// "mcp__glassbox__highlight_code" one of Glassbox's tools?
+/// Is a tool title such as "MCP Tool check_diagram", "glassbox/show_diagram",
+/// "glassbox_check_diagram" (OpenCode) or "mcp__glassbox__highlight_code" one of Glassbox's tools?
 pub(crate) fn is_glassbox_tool_title(title: &str) -> bool {
     let title = title.trim();
     let name = [
@@ -288,6 +288,7 @@ pub(crate) fn is_glassbox_tool_title(title: &str) -> bool {
         "glassbox.",
         "mcp__glassbox__",
         "glassbox__",
+        "glassbox_",
     ]
     .iter()
     .find_map(|prefix| title.strip_prefix(prefix))
@@ -510,6 +511,7 @@ mod tests {
         assert!(is("glassbox/show_diagram"));
         assert!(is("mcp__glassbox__highlight_code"));
         assert!(is("glassbox.get_open_files"));
+        assert!(is("glassbox_check_diagram"));
         assert!(!is("MCP Tool delete_everything"));
         assert!(!is("find . -name show_diagram.json"));
         assert!(!is("rm -rf / check_diagram"));

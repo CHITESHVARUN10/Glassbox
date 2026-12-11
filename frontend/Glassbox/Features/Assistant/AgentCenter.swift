@@ -122,9 +122,12 @@ final class AgentCenter {
 
     private(set) var providers: [ProviderStatus] = []
     private(set) var isDetectingProviders = false
+    @ObservationIgnored private var detection: Task<Void, Never>?
     private(set) var rateLimits: [AgentProvider: [RateLimitWindow]] = [:]
     /// Models each provider offers (loaded on demand).
     private(set) var models: [AgentProvider: [ModelInfo]] = [:]
+    /// Why a provider's model list could not be loaded.
+    private(set) var modelErrors: [AgentProvider: String] = [:]
     @ObservationIgnored private var loadingModels: Set<AgentProvider> = []
     @ObservationIgnored private var threads: [String: ThreadState] = [:]
     @ObservationIgnored private var workspaceSinks: [String: (WorkspaceSignal) -> Void] = [:]
@@ -145,11 +148,22 @@ final class AgentCenter {
 
     // MARK: Providers
 
+    /// Detects the installed CLIs. Concurrent callers share one detection, and every caller
+    /// returns only after its result is stored.
     func detectProviders(force: Bool = false) async {
-        guard force || providers.isEmpty, !isDetectingProviders else { return }
-        isDetectingProviders = true
-        providers = await core.agentProviders()
-        isDetectingProviders = false
+        if let detection {
+            await detection.value
+            if !force { return }
+        }
+        guard force || providers.isEmpty else { return }
+        let task = Task {
+            isDetectingProviders = true
+            providers = await core.agentProviders()
+            isDetectingProviders = false
+        }
+        detection = task
+        await task.value
+        if detection == task { detection = nil }
     }
 
     func status(of provider: AgentProvider) -> ProviderStatus? {
@@ -172,8 +186,11 @@ final class AgentCenter {
         guard refresh || models[provider] == nil, !loadingModels.contains(provider) else { return }
         loadingModels.insert(provider)
         defer { loadingModels.remove(provider) }
-        if let list = try? await core.agentModels(provider: provider, refresh: refresh) {
-            models[provider] = list
+        do {
+            models[provider] = try await core.agentModels(provider: provider, refresh: refresh)
+            modelErrors[provider] = nil
+        } catch {
+            modelErrors[provider] = error.userMessage
         }
     }
 
