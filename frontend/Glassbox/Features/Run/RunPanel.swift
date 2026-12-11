@@ -25,6 +25,14 @@ struct RunPanel: View {
                     )
                 }
             }
+            if !run.issues.isEmpty {
+                Divider().opacity(0.5)
+                RunIssueStrip(issues: run.issues) { issue in
+                    let reference = issue.lineReference
+                    Task { await workspace.reveal(path: reference.path, lines: reference.lines) }
+                }
+                .background(.bar)
+            }
             footer
         }
         .onAppear { fieldFocused = run.output.isEmpty }

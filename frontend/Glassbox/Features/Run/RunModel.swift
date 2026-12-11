@@ -25,8 +25,12 @@ final class RunModel {
     private(set) var lastCommand: String?
     private(set) var history: [String]
     var errorMessage: String?
+    /// Project code the output points at (errors, failing tests, stack frames). The canvas
+    /// marks the diagram boxes they land in; the editor marks the lines.
+    private(set) var issues: [OutputIssue] = []
 
     @ObservationIgnored private var runID: String?
+    @ObservationIgnored private var issueScan: Task<Void, Never>?
 
     /// Output kept in memory; older text is dropped from the top.
     static let outputLimit = 300_000
@@ -52,6 +56,8 @@ final class RunModel {
         self.command = command
         output = ""
         outputRevision += 1
+        issueScan?.cancel()
+        issues = []
         lastCommand = command
         remember(command)
         status = .running(since: .now)
@@ -73,6 +79,8 @@ final class RunModel {
     func clear() {
         output = ""
         outputRevision += 1
+        issueScan?.cancel()
+        issues = []
         if !isRunning {
             status = .idle
             lastCommand = nil
@@ -112,6 +120,7 @@ final class RunModel {
             status = .finished(exitCode: exitCode, duration: TimeInterval(durationMs) / 1000)
             center.detachRun(id: id)
             runID = nil
+            scanForIssues(after: .zero)
         }
     }
 
@@ -141,6 +150,20 @@ final class RunModel {
             output = "[earlier output trimmed]\n" + output[lineEnd...]
         }
         outputRevision += 1
+        scanForIssues(after: .milliseconds(400))
+    }
+
+    /// Find issues in the output once it settles (output can stream in thousands of chunks).
+    private func scanForIssues(after delay: Duration) {
+        issueScan?.cancel()
+        let revision = outputRevision
+        issueScan = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            let found = (try? await core.outputIssues(projectID: projectID, output: output)) ?? []
+            guard !Task.isCancelled, revision == outputRevision, found != issues else { return }
+            issues = found
+        }
     }
 
     private func remember(_ command: String) {

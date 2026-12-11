@@ -534,3 +534,23 @@ fn scenarios_offer_alternative_walkthroughs() {
     assert_eq!(d.steps, d.scenarios[0].steps);
     assert!(d.has_authored_steps);
 }
+
+#[test]
+fn mind_map_cross_links_back_dont_steal_branches() {
+    let layout = layout(
+        r#"{"layout": "mindmap", "nodes": ["Auth", "Sessions", "OAuth", "Tokens"],
+            "edges": ["Auth -> Sessions", "Auth -> OAuth", "OAuth -> Tokens", "Tokens -> Sessions"]}"#,
+    )
+    .unwrap();
+    let parent = |id: &str| {
+        layout
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .parent
+            .clone()
+    };
+    assert_eq!(parent("tokens").as_deref(), Some("oauth"));
+    assert_eq!(parent("sessions").as_deref(), Some("auth"));
+}

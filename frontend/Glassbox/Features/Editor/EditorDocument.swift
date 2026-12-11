@@ -43,6 +43,9 @@ final class EditorDocument: Identifiable {
     var revealRequest: RevealRequest?
     /// Bumped when the buffer is replaced from disk (e.g. after an agent edited the file).
     private(set) var contentRevision = 0
+    /// The file changed on disk while this buffer had unsaved edits: what's on disk now. The
+    /// editor offers to reload it or keep the edits (saving then overwrites the disk version).
+    private(set) var diskConflict: String?
     /// When set, the file can't be shown (binary, too large, …) and this explains why.
     let unavailableReason: String?
 
@@ -83,16 +86,35 @@ final class EditorDocument: Identifiable {
         if dirty != isDirty { isDirty = dirty }
     }
 
-    /// Replace the buffer with the file's new contents on disk. Only for clean documents.
+    /// Replace the buffer with the file's new contents on disk (discarding unsaved edits).
     func reloadFromDisk(_ newText: String) {
         text = newText
         savedText = newText
         isDirty = false
+        diskConflict = nil
         contentRevision += 1
     }
 
     func markSaved(_ savedText: String) {
         self.savedText = savedText
         isDirty = text != savedText
+        diskConflict = nil
+    }
+
+    /// What's on disk now, for a document with unsaved edits.
+    func noteDiskText(_ diskText: String) {
+        let conflict = diskText == savedText || diskText == text ? nil : diskText
+        if conflict != diskConflict { diskConflict = conflict }
+    }
+
+    /// Keep the unsaved edits; the next save replaces the disk version.
+    func keepEditsOverDiskVersion() {
+        if let diskConflict { savedText = diskConflict }
+        isDirty = text != savedText
+        diskConflict = nil
+    }
+
+    func reloadDiskVersion() {
+        if let diskConflict { reloadFromDisk(diskConflict) }
     }
 }

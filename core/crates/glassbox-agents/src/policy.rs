@@ -142,19 +142,30 @@ pub fn suggest_rule(command: &str) -> String {
 
 // ---- Read-only shell commands ------------------------------------------------------------
 
-/// Redirects that discard output; anything else that redirects is a write.
-const HARMLESS_REDIRECTS: &[&str] = &["2>/dev/null", "&>/dev/null", ">/dev/null", "2>&1"];
+/// After a `>`: is the target one that only discards or merges output (`/dev/null`, `&1`,
+/// `&2`) and ends there? Returns how many characters it takes.
+fn harmless_redirect_target(rest: &str) -> Option<usize> {
+    let fd_digits = |fd: &str| fd.chars().take_while(char::is_ascii_digit).count();
+    let len = match rest.strip_prefix('&') {
+        _ if rest.starts_with("/dev/null") => "/dev/null".len(),
+        Some(fd) if fd_digits(fd) > 0 => 1 + fd_digits(fd),
+        _ => return None,
+    };
+    // `>/dev/null.txt` or `>/dev/null/../x` write a file: the target has to end here.
+    rest[len..]
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || "|&;".contains(c))
+        .then_some(len)
+}
 
 /// Split a command line into pipeline/list segments of words, honoring quotes. `None` when it
-/// substitutes commands, redirects into files, or can't be parsed.
+/// substitutes commands, redirects into files, or can't be parsed. Redirects that only discard
+/// output (`>/dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`) are dropped.
 fn segments(command: &str) -> Option<Vec<Vec<String>>> {
-    let mut text = command.to_owned();
-    for redirect in HARMLESS_REDIRECTS {
-        text = text.replace(redirect, " ");
-    }
     let (mut all, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
     let mut has_word = false;
-    let mut chars = text.chars().peekable();
+    let mut chars = command.chars().peekable();
     let end_word = |words: &mut Vec<String>, word: &mut String, has_word: &mut bool| {
         if *has_word {
             words.push(std::mem::take(word));
@@ -188,7 +199,27 @@ fn segments(command: &str) -> Option<Vec<Vec<String>>> {
                 has_word = true;
                 word.push(chars.next()?);
             }
-            '`' | '>' | '<' => return None,
+            '>' => {
+                if has_word && !word.is_empty() && word.chars().all(|c| c.is_ascii_digit()) {
+                    // `2>`: the number is the file descriptor, not a word.
+                    word.clear();
+                    has_word = false;
+                } else {
+                    end_word(&mut words, &mut word, &mut has_word);
+                }
+                if chars.peek() == Some(&'>') {
+                    chars.next();
+                }
+                while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+                    chars.next();
+                }
+                let rest: String = chars.clone().collect();
+                let target = harmless_redirect_target(&rest)?;
+                for _ in 0..target {
+                    chars.next();
+                }
+            }
+            '`' | '<' => return None,
             '$' if chars.peek() == Some(&'(') => return None,
             '|' | '&' | ';' | '\n' | '\r' => {
                 end_word(&mut words, &mut word, &mut has_word);
@@ -224,22 +255,44 @@ fn read_only_segment(words: &[String]) -> bool {
                 .any(|f| a == f || a.starts_with(&format!("{f}=")))
         })
     };
+    // GNU tools accept any unambiguous prefix of a long option (`--out=x` for `--output`).
+    let has_long = |names: &[&str]| {
+        args.iter().any(|a| {
+            a.strip_prefix("--")
+                .map(|rest| rest.split('=').next().unwrap_or_default())
+                .is_some_and(|name| !name.is_empty() && names.iter().any(|n| n.starts_with(name)))
+        })
+    };
+    // A short flag, alone or bundled (`-uo out`).
+    let has_short = |letters: &str| {
+        args.iter().any(|a| {
+            a.len() > 1
+                && a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..].chars().any(|c| letters.contains(c))
+        })
+    };
     let positional = args.iter().filter(|a| !a.starts_with('-')).count();
     match program {
-        "ls" | "grep" | "egrep" | "fgrep" | "cat" | "head" | "tail" | "wc" | "file" | "stat"
-        | "pwd" | "echo" | "printf" | "cut" | "tr" | "basename" | "dirname" | "realpath"
-        | "readlink" | "du" | "which" | "nl" | "jq" | "cd" | "true" | "column" => true,
+        "ls" | "grep" | "egrep" | "fgrep" | "cat" | "head" | "tail" | "wc" | "stat" | "pwd"
+        | "echo" | "printf" | "cut" | "tr" | "basename" | "dirname" | "realpath" | "readlink"
+        | "du" | "which" | "nl" | "jq" | "cd" | "true" | "column" => true,
+        // `file -C` compiles a magic file into the current folder.
+        "file" => !has_short("C") && !has_long(&["compile"]),
         "find" => !has(&[
             "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
             "-fls",
         ]),
-        "rg" => !has(&["--pre"]),
-        "tree" => !has(&["-o"]),
-        "sort" => !has(&["-o", "--output"]),
+        "rg" => !has(&["--pre", "--hostname-bin"]),
+        // `-o file` writes the listing; `-R` (with `-H`) writes an index into every folder.
+        "tree" => !has_short("oR") && !has_long(&["output"]),
+        "sort" => !has_short("o") && !has_long(&["output", "compress-program"]),
         "uniq" => positional <= 1,
-        // Only the common "print these lines" form: sed -n '10,40p' file.
+        // Only the common "print these lines" form: sed -n '10,40p' file… (no more options:
+        // `-e 'w out'` or `-i` after the script would write).
         "sed" => {
             args.first().is_some_and(|a| a == "-n")
+                && args.iter().skip(2).all(|a| !a.starts_with('-'))
                 && args.get(1).is_some_and(|script| {
                     let body = script.strip_suffix('p').unwrap_or("x");
                     !body.is_empty()
@@ -263,9 +316,12 @@ fn read_only_segment(words: &[String]) -> bool {
                 "ls-tree",
                 "cat-file",
             ];
+            // `--output` writes a file, `--ext-diff` and `git grep -O` run other programs.
             args.first()
                 .is_some_and(|sub| read_only.contains(&sub.as_str()))
-                && !has(&["--output", "--ext-diff"])
+                && !has(&["--ext-diff"])
+                && !has_long(&["output", "open-files-in-pager"])
+                && !args.iter().any(|a| a.starts_with("-O"))
         }
         _ => false,
     }
@@ -328,6 +384,14 @@ mod tests {
             "cat README.md && wc -l src/*.rs",
             "/bin/zsh -lc 'ls -R | head'",
             "cd core && git status",
+            "ls >/dev/null",
+            "ls 2>/dev/null; ls >> /dev/null 2>&1",
+            "grep -rn x . &>/dev/null",
+            "rg foo 2>&1 | head",
+            "echo '>/dev/null.txt'",
+            "sed -n '1,5p' a.rs b.rs",
+            "sort -u -k2 file",
+            "git diff --output-indicator-new=+ HEAD",
         ] {
             assert!(is_read_only_command(ok), "{ok}");
         }
@@ -349,6 +413,25 @@ mod tests {
             "rg --pre ./x foo",
             "cat 'unterminated",
             "",
+            "echo pwn >/dev/null.txt",
+            "echo pwn >/dev/null/../tmp/evil",
+            "echo pwn 2>/dev/nullx",
+            "echo pwn >&1x",
+            "echo pwn >| out",
+            "ls >",
+            "sed -n '1,5p' -e 'w /tmp/out' file",
+            "sed -n '1,5p' -i .bak file",
+            "sed -n '1,5p' file --in-place",
+            "sort -uo out in",
+            "sort --out=x in",
+            "sort --compress-program=sh in",
+            "tree -o listing.txt",
+            "tree -aR -H .",
+            "rg --hostname-bin=./x foo",
+            "git log --outp=x",
+            "git grep -Ovim foo",
+            "git grep --open-files-in-pager=vim foo",
+            "file -C -m magic",
         ] {
             assert!(!is_read_only_command(bad), "{bad}");
         }

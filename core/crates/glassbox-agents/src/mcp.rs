@@ -57,6 +57,11 @@ pub(crate) struct McpServer {
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Keep-alive connections idle this long are closed (agents reconnect on their next call), so a
+/// client that hangs can't hold a task and socket until the app quits.
+const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// Once a request has started, the rest of it has to arrive within this.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Tools for the Glassbox app the user is reading your answer in. \
@@ -126,7 +131,19 @@ impl McpServer {
         let (read, mut write) = stream.into_split();
         let mut reader = BufReader::new(read);
         loop {
-            let Some(request) = read_request(&mut reader).await? else {
+            // Wait (bounded) for the next request to start, then give it a deadline to finish.
+            let Ok(buffer) = tokio::time::timeout(IDLE_TIMEOUT, reader.fill_buf()).await else {
+                return Ok(());
+            };
+            if buffer?.is_empty() {
+                return Ok(());
+            }
+            let request =
+                match tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut reader)).await {
+                    Err(_) => return Err(invalid("request timed out")),
+                    Ok(request) => request?,
+                };
+            let Some(request) = request else {
                 return Ok(());
             };
             let response = self.route(&request);
@@ -143,6 +160,11 @@ impl McpServer {
             }
             if request.close {
                 head.push_str("Connection: close\r\n");
+            } else {
+                head.push_str(&format!(
+                    "Keep-Alive: timeout={}\r\n",
+                    IDLE_TIMEOUT.as_secs()
+                ));
             }
             head.push_str("\r\n");
             write.write_all(head.as_bytes()).await?;
@@ -222,10 +244,7 @@ impl McpServer {
             "tools/list" => Ok(json!({ "tools": tool_definitions() })),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                if !tool_definitions()
-                    .as_array()
-                    .is_some_and(|tools| tools.iter().any(|t| t["name"] == name))
-                {
+                if !TOOL_NAMES.contains(&name) {
                     Err((-32602, format!("Unknown tool: {name}")))
                 } else {
                     let empty = json!({});
@@ -263,7 +282,8 @@ fn is_local_origin(origin: &str) -> bool {
         .rsplit_once(':')
         .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
         .map_or(host, |(h, _)| h);
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]") || origin == "null"
+    // Not "null": sandboxed iframes and file:// pages send that.
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
 /// The tools Glassbox offers. Every one only reads editor state or draws in the app.
@@ -636,5 +656,17 @@ mod tests {
         assert!(is_local_origin("http://localhost"));
         assert!(!is_local_origin("https://example.com"));
         assert!(!is_local_origin("http://localhost.evil.com"));
+        assert!(!is_local_origin("null"));
+    }
+
+    #[test]
+    fn tool_names_match_definitions() {
+        let defined: Vec<String> = tool_definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(defined, TOOL_NAMES);
     }
 }

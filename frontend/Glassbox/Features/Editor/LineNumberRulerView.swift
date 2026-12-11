@@ -14,6 +14,10 @@ final class LineNumberRulerView: NSRulerView {
     var textColor: NSColor = .tertiaryLabelColor { didSet { needsDisplay = true } }
     var activeTextColor: NSColor = .secondaryLabelColor { didSet { needsDisplay = true } }
     var backgroundColor: NSColor = .clear { didSet { needsDisplay = true } }
+    /// 0-based lines to flag (issues from the run panel), with their color.
+    var lineMarks: [Int: NSColor] = [:] {
+        didSet { if lineMarks != oldValue { needsDisplay = true } }
+    }
 
     private weak var textView: NSTextView?
 
@@ -81,9 +85,17 @@ final class LineNumberRulerView: NSRulerView {
                 width: ruleThickness - rightInset,
                 height: numberHeight + 2
             )
+            let marker = lineMarks[line]
+            if let marker {
+                marker.setFill()
+                NSBezierPath(
+                    roundedRect: NSRect(x: 2, y: y + 1, width: 3, height: max(4, lineHeight - 2)),
+                    xRadius: 1.5, yRadius: 1.5
+                ).fill()
+            }
             ("\(line + 1)" as NSString).draw(in: drawRect, withAttributes: [
                 .font: font,
-                .foregroundColor: isActive ? activeTextColor : textColor,
+                .foregroundColor: marker ?? (isActive ? activeTextColor : textColor),
                 .paragraphStyle: paragraph,
             ])
             return true

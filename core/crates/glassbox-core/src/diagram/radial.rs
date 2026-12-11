@@ -19,6 +19,32 @@ const PALETTE: [&str; 8] = [
 const TEXT_MAX: f64 = 170.0;
 const RING_GAP: f64 = 56.0;
 
+/// A spanning tree under construction; `order` lists nodes as they're reached.
+struct Tree {
+    parent: Vec<Option<usize>>,
+    depth: Vec<usize>,
+    order: Vec<usize>,
+    children: Vec<Vec<usize>>,
+}
+
+impl Tree {
+    /// Breadth-first from `seeds` (already in the tree) along `adjacent`.
+    fn grow(&mut self, adjacent: &[Vec<usize>], seeds: &[usize]) {
+        let mut queue: VecDeque<usize> = seeds.iter().copied().collect();
+        while let Some(v) = queue.pop_front() {
+            for &w in &adjacent[v] {
+                if self.depth[w] == usize::MAX {
+                    self.depth[w] = self.depth[v] + 1;
+                    self.parent[w] = Some(v);
+                    self.children[v].push(w);
+                    self.order.push(w);
+                    queue.push_back(w);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
     let n = spec.nodes.len();
     let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -35,34 +61,43 @@ pub(crate) fn layout(spec: &Spec) -> DiagramLayout {
         0
     };
 
-    // Breadth-first tree; anything unreachable hangs off the topic.
-    let mut parent: Vec<Option<usize>> = vec![None; n];
-    let mut depth = vec![usize::MAX; n];
-    let mut order = Vec::with_capacity(n);
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    depth[root] = 0;
-    let mut queue = VecDeque::new();
-    let mut next_root = Some(root);
-    while let Some(start) = next_root {
-        queue.push_back(start);
-        while let Some(v) = queue.pop_front() {
-            order.push(v);
-            for &w in &adjacent[v] {
-                if depth[w] == usize::MAX {
-                    depth[w] = depth[v] + 1;
-                    parent[w] = Some(v);
-                    children[v].push(w);
-                    queue.push_back(w);
-                }
-            }
-        }
-        next_root = (0..n).find(|&v| depth[v] == usize::MAX);
-        if let Some(v) = next_root {
-            depth[v] = 1;
-            parent[v] = Some(root);
-            children[root].push(v);
+    // Breadth-first tree. Edges are followed in their direction first, so a cross-link
+    // pointing back at a branch doesn't steal its children; then against it; anything still
+    // unreachable hangs off the topic.
+    let mut forward: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for e in &spec.edges {
+        if e.from != e.to {
+            forward[e.from].push(e.to);
         }
     }
+    let mut tree = Tree {
+        parent: vec![None; n],
+        depth: vec![usize::MAX; n],
+        order: Vec::with_capacity(n),
+        children: vec![Vec::new(); n],
+    };
+    tree.depth[root] = 0;
+    tree.order.push(root);
+    let mut seeds = vec![root];
+    loop {
+        tree.grow(&forward, &seeds);
+        let visited = tree.order.clone();
+        tree.grow(&adjacent, &visited);
+        let Some(v) = (0..n).find(|&v| tree.depth[v] == usize::MAX) else {
+            break;
+        };
+        tree.depth[v] = 1;
+        tree.parent[v] = Some(root);
+        tree.children[root].push(v);
+        tree.order.push(v);
+        seeds = vec![v];
+    }
+    let Tree {
+        parent,
+        depth,
+        order,
+        children,
+    } = tree;
 
     // Sizes.
     let sizes: Vec<(f64, f64)> = (0..n)

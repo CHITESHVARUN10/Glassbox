@@ -74,6 +74,18 @@ final class AppModel {
                     interaction: interaction
                 )
             }
+            // `--export <path.png|svg|html>` exports that diagram (dark with `--dark`).
+            if let path = value(after: "--export"), let text = workspace?.activeDocument?.text,
+               let source = DiagramFence.firstDiagram(in: text),
+               case .ready(let layout) = DiagramCache.outcome(for: source) {
+                let url = URL(filePath: (path as NSString).expandingTildeInPath)
+                let format: DiagramExporter.Format = switch url.pathExtension.lowercased() {
+                case "png": .png
+                case "html", "htm": .html
+                default: .svg
+                }
+                await DiagramExporter.write(format, source: source, layout: layout, isDark: arguments.contains("--dark"), to: url)
+            }
         }
         // `--review` opens the latest checkpoint of the most recent chat for review.
         if arguments.contains("--review"), let workspace {

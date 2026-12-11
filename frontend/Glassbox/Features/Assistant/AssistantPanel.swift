@@ -119,7 +119,8 @@ extension AssistantPanel {
             workspace.diagram = DiagramPresentation(
                 layout: layout,
                 source: source,
-                autoplay: layout.hasAuthoredSteps && layout.steps.count > 1
+                autoplay: layout.hasAuthoredSteps && layout.steps.count > 1,
+                origin: DiagramOrigin(threadID: thread.thread.id, createdAt: answer.createdAt)
             )
         }
     }
@@ -225,6 +226,7 @@ private struct TranscriptView: View {
                     switch row {
                     case .item(let item):
                         TranscriptItemView(item: item)
+                            .environment(\.diagramOrigin, DiagramOrigin(threadID: thread.thread.id, createdAt: item.createdAt))
                     case .activity(_, let items):
                         ActivityGroupView(items: items, isLive: thread.isBusy && row.id == rows.last?.id)
                     }

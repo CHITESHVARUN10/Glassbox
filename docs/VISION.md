@@ -101,7 +101,8 @@ Rule: for each provider, use the **richest officially supported** integration; o
   state machines, layer stacks, timelines on a time axis, radial mind maps);
   SwiftUI draws and animates it natively rather than in a WKWebView.
   A sandboxed freeform-HTML mode is the fallback for unusual visuals.
-- Diagrams are saved per project/thread and can be replayed later.
+- Diagrams are saved per project/thread and can be replayed later, exported (PNG, SVG,
+  interactive HTML), and keep pointing at the right lines as the code changes.
 
 ### 3.5 Sessions & context
 - Source of truth = **the provider's own session store** (`~/.codex/sessions`,
@@ -170,6 +171,20 @@ Rust core (static lib / xcframework)
    hover-scrubbed playhead; mind maps with colored, foldable branches; `scenarios` (alternative
    walkthroughs of one diagram); hover-to-highlight neighbours; and a Quiz Me mode that asks the
    reader to predict each next step.
+6. ✅ **Hardening and connections:** fixes from an outside review. The read-only command check
+   no longer strips redirects by substring and rejects flags that run programs or write files
+   (`sed` trailing flags, `file -C`, `rg --pre`, `sort -o`, `tree -o`, `git --output`/`-O`). The
+   MCP server times out idle and slow connections and refuses `Origin: null`. Shadow repos lock
+   per project, leave out files over 10 MB, pack themselves, and are deleted with the project.
+   File access refuses symlinks that lead out of the project. Highlighting reuses a per-thread
+   tree-sitter highlighter, can be cancelled, and only recolors runs that changed. Streaming text
+   is batched every 50 ms. New: **diagram export** (PNG through WebKit, SVG, and a standalone
+   interactive HTML page); **run errors on the canvas** (the run panel parses compiler errors
+   and stack traces into project locations, marks the editor gutter and rings the diagram boxes
+   they land in); **anchors that follow the code** (each agent-drawn diagram records its thread
+   and time; line references are mapped through `git diff -U0` from the snapshot after that turn
+   to the working tree, with Explain turns that draw a diagram taking a reference snapshot);
+   and **live file watching** (FSEvents) with a reload-or-keep bar for files edited on both sides.
 
 ## 6. Open questions
 - See the latest chat.

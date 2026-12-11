@@ -72,8 +72,8 @@ struct WorkspaceView: View {
             Task { await model.reveal(path: reference.path, lines: reference.lines) }
             return .handled
         })
-        .environment(\.openDiagram, DiagramOpener { layout, source in
-            withAnimation(.snappy) { model.diagram = DiagramPresentation(layout: layout, source: source) }
+        .environment(\.openDiagram, DiagramOpener { layout, source, origin in
+            withAnimation(.snappy) { model.diagram = DiagramPresentation(layout: layout, source: source, origin: origin) }
         })
         .environment(\.runCommand, CommandRunner { command in
             model.run.command = command
@@ -232,6 +232,9 @@ private struct EditorArea: View {
                 }
                 .background(.bar)
             }
+            if let document = model.activeDocument, document.diskConflict != nil {
+                DiskConflictBar(document: document)
+            }
             ZStack {
                 Color(nsColor: themeStore.theme.editorBackground)
                 if let document = model.activeDocument {
@@ -251,7 +254,8 @@ private struct EditorArea: View {
                             showsLineNumbers: themeStore.showsLineNumbers,
                             wrapsLines: themeStore.wrapsLines,
                             revealRequest: document.revealRequest,
-                            contentRevision: document.contentRevision
+                            contentRevision: document.contentRevision,
+                            issueLines: model.issueLines(for: document.relativePath)
                         )
                         .id(document.id)
                     }
@@ -278,6 +282,30 @@ private struct EditorArea: View {
             }
         }
         .animation(.snappy, value: model.codeNote)
+    }
+}
+
+/// The open file changed on disk while it had unsaved edits.
+private struct DiskConflictBar: View {
+    let document: EditorDocument
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+                .foregroundStyle(.orange)
+            Text("\(document.name) changed on disk while you had unsaved edits.")
+                .font(.callout)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button("Keep My Edits") { document.keepEditsOverDiskVersion() }
+                .help("Saving will replace the version on disk")
+            Button("Reload from Disk") { document.reloadDiskVersion() }
+                .buttonStyle(.borderedProminent)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.orange.opacity(0.12))
     }
 }
 

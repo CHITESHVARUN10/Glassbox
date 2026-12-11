@@ -49,6 +49,14 @@ nonisolated final class CoreService: Sendable {
         try engine.readFile(projectId: projectID, relativePath: relativePath)
     }
 
+    @concurrent func outputIssues(projectID: String, output: String) async throws -> [OutputIssue] {
+        try engine.outputIssues(projectId: projectID, output: output)
+    }
+
+    @concurrent func traceLines(threadID: String, sinceMs: Int64, ranges: [LineRange]) async throws -> [TracedRange]? {
+        try engine.traceLines(threadId: threadID, sinceMs: sinceMs, ranges: ranges)
+    }
+
     @concurrent func writeFile(projectID: String, relativePath: String, text: String) async throws {
         try engine.writeFile(projectId: projectID, relativePath: relativePath, text: text)
     }
@@ -186,8 +194,14 @@ nonisolated final class CoreService: Sendable {
 
     // MARK: Highlighting
 
-    /// Stateless; spans are in UTF-16 offsets, directly usable as `NSRange`s.
+    /// Stateless; spans are in UTF-16 offsets, directly usable as `NSRange`s. Cancelling the
+    /// task stops the Rust work too (it throws once it notices).
     @concurrent static func highlight(_ source: String, language: SourceLanguage) async throws -> [HighlightSpan] {
-        try GlassboxCore.highlight(source: source, language: language)
+        let cancellation = HighlightCancellation()
+        return try await withTaskCancellationHandler {
+            try highlightCancellable(source: source, language: language, cancellation: cancellation)
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 }

@@ -56,6 +56,12 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   **scenarios** (alternative walkthroughs such as "cache hit" vs "cache miss") to switch between,
   and **Quiz Me** hides what comes next and asks you to click the box the next step reaches.
   Pinch to zoom in the canvas.
+- **Diagrams that follow the code:** a diagram an agent drew remembers when it was drawn. When
+  the code moves afterwards (your edits, an agent's, a `git pull`), its line references follow
+  through the shadow git history, and a note says how many moved and which lines were edited or
+  removed since.
+- **Export:** save any diagram as PNG, SVG or a standalone interactive HTML page (light and dark,
+  with the walkthrough, Play, arrow keys and scenarios), or copy it as an image.
 - **Domain templates:** nodes take a `role` (client, server, database, cache, queue, gateway,
   load balancer, key, hash, certificate, router, …) that picks a fitting icon, shape and color.
   Steps can carry a **packet** (`payload` → `result`) with an effect (encrypt, decrypt, hash,
@@ -87,7 +93,13 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   (whole turn or single files), kept in a shadow git repo outside your project. Explain turns
   take no checkpoints.
 - **Run panel:** run commands in the project (⌃\`) with streamed output, history, Stop, and
-  "Ask the Agent" about the output. Shell snippets in answers get a ▶︎ button.
+  "Ask the Agent" about the output. Shell snippets in answers get a ▶︎ button. Errors and stack
+  frames in the output (Rust, Python, TypeScript/JavaScript, JVM, `path:line:col`) become chips
+  that open the file at that line, marks in the editor's gutter, and red rings on the diagram
+  boxes whose code failed (callers in blue).
+- **Live files:** the project is watched, so changes from a terminal, git or an agent show up in
+  the tree and open files right away. If a file you're editing changes on disk, a bar lets you
+  reload it or keep your edits.
 - **Looks at home on macOS:** dark by default, Liquid Glass, System/Light/Dark, nine theme
   families plus your own, and settings for contrast, glass tint, chat and code fonts and word wrap.
 
@@ -154,7 +166,8 @@ sets the chat's permission level, `--run "<command>"` runs a command in the run 
 `--review` opens the latest checkpoint's changes. `--compare <sha> [--to <sha>] [--focus "login"]`
 starts a version comparison (no `--to` means the working tree), `--compare-sheet` and `--sessions`
 open the Compare Versions and Continue a Terminal Session sheets, and `--import-session <id>`
-imports an agent session by id.
+imports an agent session by id. `--export <file.png|svg|html>` exports the `--canvas` diagram
+(add `--dark` for the dark appearance).
 
 Agents need their CLIs installed and signed in: `codex`, `claude`, `agy` ≥ 1.5 (run `agy update`
 for ACP support) and `opencode`. Live protocol tests run against your real accounts:
@@ -188,6 +201,9 @@ docs/VISION.md                product vision and design
 5. ✅ **More:** OpenCode, git version comparison with side-by-side diagrams, continuing terminal
    sessions, domain animation templates (networking, crypto, databases), state machine, layer,
    timeline and mind map diagrams with scenarios, simulation and quizzes
+6. ✅ **Hardening:** stricter read-only command checks, MCP timeouts, bounded snapshot storage,
+   symlink-safe file access, faster highlighting and streaming; diagram export, run errors on the
+   canvas and in the gutter, diagrams that follow code edits, live file watching
 
 ## License
 

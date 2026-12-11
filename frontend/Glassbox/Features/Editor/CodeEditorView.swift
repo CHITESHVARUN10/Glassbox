@@ -15,6 +15,8 @@ struct CodeEditorView: NSViewRepresentable {
     /// Passed in (rather than read from `document`) so SwiftUI re-runs `updateNSView`.
     var revealRequest: RevealRequest?
     var contentRevision = 0
+    /// 0-based lines to flag in the gutter (issues from the run panel).
+    var issueLines: [Int: NSColor] = [:]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(document: document)
@@ -45,6 +47,7 @@ struct CodeEditorView: NSViewRepresentable {
         coordinator.apply(theme: theme, font: font)
         coordinator.setWrapsLines(wrapsLines)
         coordinator.loadDocumentText()
+        ruler.lineMarks = issueLines
         if let revealRequest {
             DispatchQueue.main.async { coordinator.reveal(revealRequest) }
         }
@@ -57,6 +60,7 @@ struct CodeEditorView: NSViewRepresentable {
         coordinator.apply(theme: theme, font: font)
         coordinator.setWrapsLines(wrapsLines)
         coordinator.syncContent(revision: contentRevision)
+        coordinator.ruler?.lineMarks = issueLines
         if let revealRequest {
             coordinator.reveal(revealRequest)
         }
@@ -307,20 +311,34 @@ struct CodeEditorView: NSViewRepresentable {
             }
         }
 
+        /// Colors the text from `spans`, touching only the ranges whose color actually changes:
+        /// re-coloring the whole document on every keystroke makes TextKit lay it all out again.
         private func applyHighlights() {
             guard let textView, let storage = textView.textStorage, let theme else { return }
             let length = storage.length
-            storage.beginEditing()
-            storage.addAttribute(.foregroundColor, value: theme.text, range: NSRange(location: 0, length: length))
+            var runs: [(range: NSRange, color: NSColor)] = []
+            var cursor = 0
             for span in spans {
-                let start = Int(span.start)
+                let start = max(Int(span.start), cursor)
                 let end = min(Int(span.end), length)
                 guard start < end else { continue }
-                storage.addAttribute(
-                    .foregroundColor,
-                    value: theme.color(for: span.kind),
-                    range: NSRange(location: start, length: end - start)
-                )
+                if start > cursor {
+                    runs.append((NSRange(location: cursor, length: start - cursor), theme.text))
+                }
+                runs.append((NSRange(location: start, length: end - start), theme.color(for: span.kind)))
+                cursor = end
+            }
+            if cursor < length {
+                runs.append((NSRange(location: cursor, length: length - cursor), theme.text))
+            }
+            storage.beginEditing()
+            for run in runs {
+                var current = NSRange()
+                let color = storage.attribute(
+                    .foregroundColor, at: run.range.location, longestEffectiveRange: &current, in: run.range
+                ) as? NSColor
+                if color == run.color, NSEqualRanges(current, run.range) { continue }
+                storage.addAttribute(.foregroundColor, value: run.color, range: run.range)
             }
             storage.endEditing()
         }

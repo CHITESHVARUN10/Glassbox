@@ -6,7 +6,7 @@
 
 mod configs;
 
-use std::sync::atomic::AtomicUsize;
+use std::{cell::RefCell, sync::atomic::AtomicUsize};
 
 use tree_sitter_highlight::{HighlightEvent, Highlighter};
 
@@ -113,7 +113,21 @@ pub fn highlight_with_cancellation(
         return Ok(Vec::new());
     };
 
-    let mut highlighter = Highlighter::new();
+    // A highlighter owns a parser and query cursors; reuse one per thread instead of
+    // allocating them on every keystroke.
+    thread_local! {
+        static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());
+    }
+    HIGHLIGHTER
+        .with_borrow_mut(|highlighter| spans_from(highlighter, config, source, cancellation_flag))
+}
+
+fn spans_from(
+    highlighter: &mut Highlighter,
+    config: &'static tree_sitter_highlight::HighlightConfiguration,
+    source: &str,
+    cancellation_flag: Option<&AtomicUsize>,
+) -> Result<Vec<HighlightSpan>> {
     let events = highlighter
         .highlight(config, source.as_bytes(), None, cancellation_flag, |name| {
             Language::from_injection_name(name).and_then(configs::config)

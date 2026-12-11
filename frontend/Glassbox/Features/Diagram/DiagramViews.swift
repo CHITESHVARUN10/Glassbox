@@ -31,7 +31,9 @@ enum DiagramFence {
 enum DiagramCache {
     private static var outcomes: [String: DiagramOutcome] = [:]
     private static var order: [String] = []
-    private static var animated: Set<String> = []
+    /// Hashes of sources whose entrance already played (bounded, like `outcomes`).
+    private static var animated: Set<Int> = []
+    private static var animatedOrder: [Int] = []
 
     static func outcome(for source: String) -> DiagramOutcome {
         if let cached = outcomes[source] { return cached }
@@ -47,7 +49,13 @@ enum DiagramCache {
 
     /// True the first time it's asked about `source`.
     static func claimEntrance(for source: String) -> Bool {
-        animated.insert(source).inserted
+        let key = source.hashValue
+        guard animated.insert(key).inserted else { return false }
+        animatedOrder.append(key)
+        if animatedOrder.count > 400 {
+            animated.remove(animatedOrder.removeFirst())
+        }
+        return true
     }
 }
 
@@ -60,7 +68,7 @@ struct EditorFocus: Equatable {
 /// Opens a diagram in the workspace's canvas. Compares equal to itself so passing it down the
 /// environment doesn't invalidate every view that reads it.
 struct DiagramOpener: Equatable {
-    let open: (DiagramLayout, String) -> Void
+    let open: (DiagramLayout, String, DiagramOrigin?) -> Void
 
     static func == (lhs: DiagramOpener, rhs: DiagramOpener) -> Bool { true }
 }
@@ -77,13 +85,20 @@ extension EnvironmentValues {
     @Entry var runCommand: CommandRunner?
     /// Nil outside a workspace.
     @Entry var openDiagram: DiagramOpener?
+    /// The answer a diagram in the transcript belongs to.
+    @Entry var diagramOrigin: DiagramOrigin?
     @Entry var editorFocus: EditorFocus?
 }
 
 extension DiagramLayout {
-    func nodes(at focus: EditorFocus?) -> Set<String> {
+    func nodes(at focus: EditorFocus?, current: (CodeAnchor) -> CodeAnchor = { $0 }) -> Set<String> {
         guard let focus else { return [] }
-        return Set(nodes.filter { $0.code?.contains(path: focus.path, line: focus.line) == true }.map(\.id))
+        return Set(nodes.filter { $0.code.map(current)?.contains(path: focus.path, line: focus.line) == true }.map(\.id))
+    }
+
+    /// Every code reference: boxes, steps and scenario steps.
+    var allAnchors: [CodeAnchor] {
+        nodes.compactMap(\.code) + steps.compactMap(\.code) + scenarios.flatMap { $0.steps.compactMap(\.code) }
     }
 }
 
@@ -113,6 +128,7 @@ struct DiagramCard: View {
     @Environment(ThemeStore.self) private var themeStore
     @Environment(\.openURL) private var openURL
     @Environment(\.openDiagram) private var openDiagram
+    @Environment(\.diagramOrigin) private var origin
     @Environment(\.editorFocus) private var editorFocus
     @State private var player = DiagramPlayer()
     @State private var width: CGFloat = 0
@@ -124,7 +140,7 @@ struct DiagramCard: View {
         let available = max(width - 24, 120)
         let scale = min(1, available / layout.width, maxHeight / layout.height)
         VStack(alignment: .leading, spacing: 10) {
-            DiagramHeader(layout: layout, source: source, player: player, onExpand: openDiagram.map { opener in { opener.open(layout, source) } })
+            DiagramHeader(layout: layout, source: source, player: player, onExpand: openDiagram.map { opener in { opener.open(layout, source, origin) } })
             if layout.scenarios.count > 1 {
                 ScenarioPicker(layout: layout, player: player)
             }
@@ -210,6 +226,8 @@ struct DiagramHeader: View {
                 if layout.kind == .state, let initial = layout.initial {
                     Button("Step Through It", systemImage: "hand.tap") { player.startSimulation(at: initial) }
                 }
+                DiagramExportMenu(layout: layout, source: source)
+                Divider()
                 Button("Copy Diagram Source", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(source, forType: .string)
@@ -385,6 +403,43 @@ struct DiagramPresentation: Identifiable {
     var autoplay = false
     /// Development: start the canvas doing something (`--quiz`, `--simulate`, `--scenario N`).
     var interaction: DiagramStartInteraction?
+    /// The answer that drew it, so its line references can follow later edits.
+    var origin: DiagramOrigin?
+}
+
+/// Which answer a diagram came from: its thread and when it was written.
+struct DiagramOrigin: Equatable, Hashable {
+    let threadID: String
+    /// Milliseconds since 1970 (`TranscriptItem.createdAt`).
+    let createdAt: Int64
+}
+
+/// A diagram's code reference and where its lines are now.
+struct TracedAnchor: Equatable {
+    let anchor: CodeAnchor
+    let original: CodeAnchor
+    let drift: LineDrift
+
+    var explanation: String {
+        let was = original.fileReference.label
+        switch drift {
+        case .unchanged: return "Unchanged since the diagram was drawn"
+        case .moved: return "Moved since the diagram was drawn (was \(was))"
+        case .edited: return "Edited since the diagram was drawn (was \(was))"
+        case .removed: return "Deleted since the diagram was drawn (was \(was))"
+        }
+    }
+}
+
+extension LineDrift {
+    var symbolName: String {
+        switch self {
+        case .unchanged: "checkmark"
+        case .moved: "arrow.up.arrow.down"
+        case .edited: "pencil"
+        case .removed: "trash"
+        }
+    }
 }
 
 enum DiagramStartInteraction {
@@ -446,13 +501,16 @@ struct DiagramPanel: View {
         .background(DiagramSurface.color(for: themeStore.theme).opacity(0.6))
         .onAppear {
             player.steps = layout.steps
-            player.onStep = { step in
+            player.onStep = { [workspace] step in
                 guard let code = step.code, !code.isHistorical else { return }
-                let reference = code.fileReference
+                let reference = workspace.currentAnchor(code).fileReference
                 Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
             }
         }
         .onDisappear { player.stop() }
+        .task(id: TraceKey(diagram: presentation.id, disk: workspace.diskRevision)) {
+            await workspace.traceDiagramAnchors()
+        }
         .task {
             if presentation.autoplay {
                 try? await Task.sleep(for: .seconds(1.2))
@@ -485,7 +543,8 @@ struct DiagramPanel: View {
                 DiagramCanvas(
                     layout: layout,
                     player: player,
-                    focusedNodes: layout.nodes(at: focus).union(selectedNode.map { [$0] } ?? []),
+                    focusedNodes: layout.nodes(at: focus, current: workspace.currentAnchor).union(selectedNode.map { [$0] } ?? []),
+                    issues: issueMarks,
                     onSelectNode: select
                 )
                 .scaleEffect(scale, anchor: .topLeading)
@@ -495,6 +554,9 @@ struct DiagramPanel: View {
                 .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
             }
             .scrollIndicators(.automatic)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !issueMarks.isEmpty { issueBanner }
         }
         .simultaneousGesture(
             MagnifyGesture()
@@ -515,8 +577,20 @@ struct DiagramPanel: View {
         }
         .overlay(alignment: .bottomTrailing) { zoomControls.padding(12) }
         .overlay(alignment: .bottomLeading) {
-            if layout.hasChanges { ChangeLegend().padding(12) }
+            if layout.hasChanges {
+                ChangeLegend().padding(12)
+            } else if let notice = driftNotice {
+                Label(notice.text, systemImage: notice.symbol)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .glassSurface(in: .capsule)
+                    .padding(12)
+                    .help("The diagram's line references were followed through edits made since it was drawn")
+            }
         }
+
         .overlay(alignment: .bottom) {
             if layout.kind == .state, layout.initial != nil {
                 StateMachineBar(layout: layout, player: player)
@@ -543,14 +617,75 @@ struct DiagramPanel: View {
         return EditorFocus(path: document.relativePath, line: document.cursor.line)
     }
 
+    /// "Code changed since this was drawn": how many references were followed.
+    private var driftNotice: (text: String, symbol: String)? {
+        let drifted = workspace.tracedAnchors.values.filter { $0.drift != .unchanged }
+        guard !drifted.isEmpty else { return nil }
+        let removed = drifted.filter { $0.drift == .removed }.count
+        if removed > 0 {
+            return ("\(removed) referenced part\(removed == 1 ? " was" : "s were") deleted since this was drawn", "trash")
+        }
+        let count = drifted.count
+        return ("Code changed since this was drawn · \(count) reference\(count == 1 ? "" : "s") followed", "arrow.up.arrow.down")
+    }
+
+    /// Boxes the last command run in the run panel points at.
+    private var issueMarks: [String: DiagramIssueMark] {
+        layout.issueMarks(for: workspace.run.issues)
+    }
+
+    /// "The last run failed here": names the command and jumps to the worst spot.
+    private var issueBanner: some View {
+        let marks = issueMarks.sorted { ($0.value.severity.rank, $0.key) < ($1.value.severity.rank, $1.key) }
+        let worst = marks.first?.value
+        return HStack(spacing: 8) {
+            Image(systemName: worst?.severity.symbolName ?? "exclamationmark.triangle.fill")
+                .foregroundStyle(worst?.severity.color ?? .orange)
+            if let worst {
+                Text("\(worst.severity == .error ? "Failed at" : "Flagged at") \(worst.issue.locationLabel)")
+                    .font(.caption.weight(.semibold))
+                    .fixedSize()
+                if let message = worst.issue.message {
+                    Text(message)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            Spacer(minLength: 8)
+            Text("\(workspace.run.lastCommand ?? "last run") · \(marks.count) box\(marks.count == 1 ? "" : "es")")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Button("Show") {
+                guard let first = marks.first else { return }
+                selectedNode = first.key
+                let reference = first.value.issue.lineReference
+                Task { await workspace.reveal(path: reference.path, lines: reference.lines) }
+            }
+            .controlSize(.small)
+            .help("Open the line that failed")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background((worst?.severity.color ?? .orange).opacity(0.1))
+        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+    }
+
     private func select(_ node: DiagramNode) {
         if handleInteraction(node, layout: layout, player: player) { return }
         selectedNode = node.id
+        // A box the last run complained about opens the failing line rather than the box's code.
+        if let mark = issueMarks[node.id] {
+            let reference = mark.issue.lineReference
+            Task { await workspace.reveal(path: reference.path, lines: reference.lines) }
+            return
+        }
         if let step = player.steps.firstIndex(where: { $0.nodes.contains(node.id) }) {
             player.go(to: step)
         }
         if let code = node.code, !code.isHistorical {
-            let reference = code.fileReference
+            let reference = workspace.currentAnchor(code).fileReference
             Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
         }
     }
@@ -673,7 +808,7 @@ private struct DiagramWalkthrough: View {
             ForEach(layout.nodes, id: \.id) { node in
                 Button {
                     selectedNode = node.id
-                    if let reference = node.code?.fileReference {
+                    if let reference = node.code.map(workspace.currentAnchor)?.fileReference {
                         Task { await workspace.reveal(path: reference.path, lines: reference.lines, selects: false) }
                     }
                 } label: {
@@ -687,9 +822,7 @@ private struct DiagramWalkthrough: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if let code = node.code {
-                            Text(code.fileReference.label)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.tint)
+                            AnchorLabel(anchor: code, workspace: workspace)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -738,9 +871,7 @@ private struct StepCard: View {
                         if isCurrent {
                             CodeSnippet(anchor: code, workspace: workspace)
                         } else {
-                            Text(code.displayLabel)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.tint)
+                            AnchorLabel(anchor: code, workspace: workspace)
                         }
                     }
                 }
@@ -765,15 +896,14 @@ private struct CodeSnippet: View {
     @Environment(ThemeStore.self) private var themeStore
     @State private var lines: [(number: Int, text: String)] = []
 
+    /// The lines as they are now (followed through edits since the diagram was drawn).
+    private var current: CodeAnchor { workspace.currentAnchor(anchor) }
+
     var body: some View {
-        let reference = anchor.fileReference
+        let reference = current.fileReference
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(anchor.displayLabel)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.tint)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                AnchorLabel(anchor: anchor, workspace: workspace)
                 Spacer()
                 if anchor.isHistorical {
                     Label("Earlier version", systemImage: "clock.arrow.circlepath")
@@ -816,8 +946,44 @@ private struct CodeSnippet: View {
         }
         .background(Color(nsColor: themeStore.theme.editorBackground).opacity(0.9), in: .rect(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
-        .task(id: anchor) {
+        .task(id: TraceKey(anchor: current, disk: workspace.diskRevision)) {
             lines = await workspace.snippet(path: reference.path, lines: reference.lines, revision: anchor.revision) ?? []
+        }
+    }
+}
+
+/// Reruns a task when the diagram, a reference or the files on disk change.
+private struct TraceKey: Hashable {
+    var diagram: UUID?
+    var anchor: CodeAnchor?
+    var disk: Int
+
+    init(diagram: UUID? = nil, anchor: CodeAnchor? = nil, disk: Int) {
+        self.diagram = diagram
+        self.anchor = anchor
+        self.disk = disk
+    }
+}
+
+/// `cart.py:12–14`, followed to where the lines are now, with a mark when they moved.
+private struct AnchorLabel: View {
+    let anchor: CodeAnchor
+    let workspace: WorkspaceModel
+
+    var body: some View {
+        let traced = workspace.drift(of: anchor)
+        HStack(spacing: 4) {
+            Text(workspace.currentAnchor(anchor).displayLabel)
+                .font(.caption.monospaced())
+                .foregroundStyle(.tint)
+                .lineLimit(1)
+                .truncationMode(.head)
+            if let traced {
+                Image(systemName: traced.drift.symbolName)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(traced.drift == .removed ? Color.red : Color.secondary)
+                    .help(traced.explanation)
+            }
         }
     }
 }

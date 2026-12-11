@@ -64,14 +64,18 @@ final class FileTreeModel {
         }
     }
 
-    /// Re-list the root and every expanded directory, keeping expansion state.
+    /// Re-list the root and every expanded directory, keeping expansion state. Each level's
+    /// folders are listed concurrently.
     func refresh() async {
         await loadRoot()
-        var stack = roots
-        while let node = stack.popLast() {
-            guard node.isDirectory, node.isExpanded else { continue }
-            await load(node)
-            stack.append(contentsOf: node.children ?? [])
+        var level = roots.filter { $0.isDirectory && $0.isExpanded }
+        while !level.isEmpty {
+            await withTaskGroup(of: Void.self) { group in
+                for node in level {
+                    group.addTask { await self.load(node) }
+                }
+            }
+            level = level.flatMap { $0.children ?? [] }.filter { $0.isDirectory && $0.isExpanded }
         }
     }
 

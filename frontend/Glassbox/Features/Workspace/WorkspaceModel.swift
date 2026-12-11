@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import GlassboxCore
 import Observation
@@ -18,9 +19,16 @@ final class WorkspaceModel {
     var diagram: DiagramPresentation? {
         didSet {
             if diagram != nil { changes = nil }
-            if diagram?.id != oldValue?.id { diagramShowsCode = false }
+            if diagram?.id != oldValue?.id {
+                diagramShowsCode = false
+                tracedAnchors = [:]
+            }
         }
     }
+    /// Where the open diagram's code references are now (see `traceDiagramAnchors`).
+    private(set) var tracedAnchors: [CodeAnchor: TracedAnchor] = [:]
+    /// Bumped whenever files may have changed on disk (watcher, agent turn, revert).
+    private(set) var diskRevision = 0
     /// Show the editor under the diagram (by default the diagram gets the whole area).
     var diagramShowsCode = false
     /// A turn's changes open for review above the editor (replaces the canvas).
@@ -33,6 +41,9 @@ final class WorkspaceModel {
     /// Document waiting for a save / discard decision before closing.
     var documentPendingClose: EditorDocument?
     var errorMessage: String?
+    @ObservationIgnored private var watcher: ProjectWatcher?
+    @ObservationIgnored private var isSyncing = false
+    @ObservationIgnored private var syncAgain = false
 
     init(project: ProjectRecord, core: CoreService, agents: AgentCenter) {
         self.project = project
@@ -42,6 +53,11 @@ final class WorkspaceModel {
         run = RunModel(projectID: project.id, core: core, center: agents)
         agents.setWorkspaceHandler(projectID: project.id) { [weak self] signal in
             self?.handle(signal)
+        }
+        // Files changed outside the editor (an agent, a terminal, git): refresh the tree and
+        // open files.
+        watcher = ProjectWatcher(root: project.rootPath) { [weak self] _ in
+            Task { await self?.syncWithDisk() }
         }
     }
 
@@ -212,6 +228,48 @@ final class WorkspaceModel {
         return (start...end).map { ($0, String(all[$0 - 1]).replacingOccurrences(of: "\t", with: "    ")) }
     }
 
+    // MARK: Following code that moved
+
+    /// The open diagram's code reference as it is now: lines shifted or edited since the
+    /// diagram was drawn are followed to where they went.
+    func currentAnchor(_ anchor: CodeAnchor) -> CodeAnchor {
+        tracedAnchors[anchor]?.anchor ?? anchor
+    }
+
+    func drift(of anchor: CodeAnchor) -> TracedAnchor? {
+        tracedAnchors[anchor].flatMap { $0.drift == .unchanged ? nil : $0 }
+    }
+
+    /// Follow the open diagram's line references through edits made since it was drawn (by
+    /// the agent in later turns, or by hand), using the snapshot taken when its turn ended.
+    func traceDiagramAnchors() async {
+        guard let diagram, let origin = diagram.origin, !diagram.layout.isCompare else { return }
+        let anchors = Array(Set(diagram.layout.allAnchors.filter { !$0.isHistorical && $0.startLine != nil }))
+        guard !anchors.isEmpty else { return }
+        let ranges = anchors.map {
+            LineRange(path: $0.path, startLine: $0.startLine ?? 1, endLine: max($0.endLine ?? $0.startLine ?? 1, $0.startLine ?? 1))
+        }
+        guard let traced = try? await core.traceLines(threadID: origin.threadID, sinceMs: origin.createdAt, ranges: ranges),
+              traced.count == anchors.count, self.diagram?.id == diagram.id
+        else { return }
+        var result: [CodeAnchor: TracedAnchor] = [:]
+        for (anchor, range) in zip(anchors, traced) {
+            let moved = CodeAnchor(path: anchor.path, startLine: range.startLine, endLine: range.endLine, revision: nil)
+            result[anchor] = TracedAnchor(anchor: moved, original: anchor, drift: range.drift)
+        }
+        if result != tracedAnchors { tracedAnchors = result }
+    }
+
+    /// The run panel's issues in one file: 0-based line → color of the most severe.
+    func issueLines(for path: String) -> [Int: NSColor] {
+        var worst: [Int: IssueSeverity] = [:]
+        for issue in run.issues where issue.path == path {
+            let line = Int(issue.line) - 1
+            if worst[line].map({ issue.severity.rank < $0.rank }) ?? true { worst[line] = issue.severity }
+        }
+        return worst.mapValues(\.nsColor)
+    }
+
     // MARK: Agent requests
 
     private func handle(_ signal: WorkspaceSignal) {
@@ -222,9 +280,14 @@ final class WorkspaceModel {
                 let label = note.flatMap { $0.isEmpty ? nil : $0 }
                 codeNote = CodeNote(path: path, lines: lines, text: label)
             }
-        case .showDiagram(let source, let autoplay):
+        case .showDiagram(let source, let autoplay, let threadID):
             if case .ready(let layout) = DiagramCache.outcome(for: source) {
-                diagram = DiagramPresentation(layout: layout, source: source, autoplay: autoplay)
+                diagram = DiagramPresentation(
+                    layout: layout,
+                    source: source,
+                    autoplay: autoplay,
+                    origin: DiagramOrigin(threadID: threadID, createdAt: Int64(Date.now.timeIntervalSince1970 * 1000))
+                )
             }
         }
     }
@@ -249,10 +312,30 @@ final class WorkspaceModel {
         await syncWithDisk()
     }
 
-    /// After an agent turn: refresh the tree and reload open files the agent changed on disk.
-    /// Files with unsaved edits are left alone.
+    /// After an agent turn or a change on disk: refresh the tree and reload open files that
+    /// changed. Files with unsaved edits keep them; their editor offers the disk version.
+    /// Overlapping calls coalesce into one more pass.
     func syncWithDisk() async {
+        if isSyncing {
+            syncAgain = true
+            return
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+        repeat {
+            syncAgain = false
+            await syncOnce()
+        } while syncAgain
+    }
+
+    private func syncOnce() async {
+        diskRevision += 1
         await fileTree.refresh()
+        for document in documents where document.isDirty && document.unavailableReason == nil {
+            if let file = try? await core.readFile(projectID: project.id, relativePath: document.relativePath) {
+                document.noteDiskText(file.text)
+            }
+        }
         for document in documents where !document.isDirty && document.unavailableReason == nil {
             let file: TextFile
             do {

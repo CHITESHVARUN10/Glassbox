@@ -1,7 +1,7 @@
 //! File system access scoped to a project root.
 //!
 //! All paths crossing this API are *relative to the project root*, use `/` as the separator,
-//! and may not escape the root (no absolute paths, no `..`).
+//! and may not escape the root (no absolute paths, no `..`, no symlinks that lead outside it).
 
 use std::{
     fs,
@@ -42,8 +42,40 @@ pub struct TextFile {
     pub size: u64,
 }
 
-/// Resolve a root-relative path to an absolute one, rejecting anything that could escape.
+/// Resolve a root-relative path to an absolute one, rejecting anything that could escape:
+/// `..`, absolute paths, and symlinks (the file's or any folder's above it) that lead outside
+/// the project. Links that stay inside the project are fine.
 pub fn resolve(root: &Path, relative: &str) -> Result<PathBuf> {
+    let path = resolve_lexical(root, relative)?;
+    if !stays_inside(root, &path) {
+        return Err(CoreError::PathOutsideProject(relative.to_owned()));
+    }
+    Ok(path)
+}
+
+/// Does `path` (under `root` by its components) really lead somewhere inside `root` once
+/// symlinks are followed? For a path that doesn't exist yet, its nearest existing folder decides.
+fn stays_inside(root: &Path, path: &Path) -> bool {
+    let Ok(real_root) = root.canonicalize() else {
+        // No root: every operation fails with NotFound anyway.
+        return true;
+    };
+    let mut probe = path;
+    loop {
+        match probe.canonicalize() {
+            Ok(real) => return real.starts_with(&real_root),
+            // A dangling symlink: it is replaced on write, never followed.
+            Err(_) if probe != path && fs::symlink_metadata(probe).is_ok() => return false,
+            Err(_) => match probe.parent() {
+                Some(parent) if parent.starts_with(root) => probe = parent,
+                _ => return true,
+            },
+        }
+    }
+}
+
+/// Like [`resolve`] without following symlinks: for operating on a link itself (deleting it).
+pub fn resolve_lexical(root: &Path, relative: &str) -> Result<PathBuf> {
     let rel = Path::new(relative);
     let mut out = root.to_path_buf();
     for component in rel.components() {
@@ -191,9 +223,16 @@ pub fn read_text_file(root: &Path, relative: &str, max_bytes: u64) -> Result<Tex
 /// Atomically write `text` to a file (write to a temp file, then rename), preserving the
 /// original file's permissions. Parent directories are created if needed.
 pub fn write_text_file(root: &Path, relative: &str, text: &str) -> Result<()> {
-    let path = resolve(root, relative)?;
+    let mut path = resolve(root, relative)?;
     if path == root {
         return Err(CoreError::PathOutsideProject(relative.to_owned()));
+    }
+    // Write through a link (to a file inside the project, `resolve` checked) instead of
+    // replacing the link with a plain file.
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+        && let Ok(target) = path.canonicalize()
+    {
+        path = target;
     }
     let parent = path.parent().unwrap_or(root);
     fs::create_dir_all(parent)?;
@@ -274,6 +313,49 @@ mod tests {
             read_text_file(dir.path(), "/etc/passwd", DEFAULT_MAX_FILE_BYTES),
             Err(CoreError::PathOutsideProject(_))
         ));
+    }
+
+    #[test]
+    fn symlinks_may_not_lead_outside() {
+        use std::os::unix::fs::symlink;
+        let dir = project();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.txt"), "key\n").unwrap();
+        let root = dir.path();
+        symlink(outside.path(), root.join("out_dir")).unwrap();
+        symlink(outside.path().join("secret.txt"), root.join("out_file")).unwrap();
+        symlink(root.join("src"), root.join("in_dir")).unwrap();
+        symlink(root.join("README.md"), root.join("in_file")).unwrap();
+
+        let outside_error = |r: Result<()>| matches!(r, Err(CoreError::PathOutsideProject(_)));
+        let read = |p: &str| read_text_file(root, p, DEFAULT_MAX_FILE_BYTES).map(|_| ());
+        assert!(outside_error(read("out_file")));
+        assert!(outside_error(read("out_dir/secret.txt")));
+        assert!(outside_error(list_dir(root, "out_dir").map(|_| ())));
+        assert!(outside_error(write_text_file(root, "out_dir/new.txt", "x")));
+        assert!(outside_error(write_text_file(root, "out_dir/a/b.txt", "x")));
+        assert!(outside_error(write_text_file(root, "out_file", "x")));
+        assert!(!outside.path().join("new.txt").exists());
+        assert_eq!(
+            fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+            "key\n"
+        );
+
+        // Links inside the project work, and writing keeps the link.
+        assert!(read("in_dir/main.rs").is_ok());
+        write_text_file(root, "in_file", "# changed\n").unwrap();
+        assert!(
+            fs::symlink_metadata(root.join("in_file"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# changed\n"
+        );
+        // The link itself can still be addressed (e.g. deleted by a revert).
+        assert!(resolve_lexical(root, "out_file").is_ok());
     }
 
     #[test]

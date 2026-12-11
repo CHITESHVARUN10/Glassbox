@@ -8,6 +8,7 @@
 //! - [`fs`]: sandboxed, gitignore-aware file system access within a project root
 //! - [`language`]: language detection
 //! - [`highlight`]: tree-sitter based syntax highlighting (UTF-16 offsets for AppKit)
+//! - [`issues`]: code locations in command output (errors, test failures, stack traces)
 //! - [`diagram`]: the diagram scene format and its layout
 //! - [`store`]: SQLite persistence (projects, agent threads, transcripts, command rules)
 //! - [`vcs`]: read-only git history and diffs, for comparing commits
@@ -18,6 +19,7 @@ pub mod engine;
 pub mod error;
 pub mod fs;
 pub mod highlight;
+pub mod issues;
 pub mod language;
 pub mod project;
 pub mod store;

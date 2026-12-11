@@ -262,6 +262,39 @@ pub fn layout_diagram_fitting(source: String, aspect: f64) -> DiagramOutcome {
     }
 }
 
+/// What [`export_diagram`] produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiagramExportFormat {
+    /// A standalone SVG image in the given appearance.
+    Svg,
+    /// A self-contained HTML page with the walkthrough (follows the viewer's appearance).
+    Html,
+}
+
+/// Export a diagram source as an SVG image or an interactive HTML page. `aspect` (width /
+/// height, or 0) is the shape a compare diagram should fit, as in [`layout_diagram_fitting`].
+#[uniffi::export]
+pub fn export_diagram(
+    source: String,
+    format: DiagramExportFormat,
+    dark: bool,
+    aspect: f64,
+) -> Result<String, crate::GlassboxError> {
+    let layout =
+        core::layout_fitting(&source, (aspect > 0.0).then_some(aspect)).map_err(|error| {
+            crate::GlassboxError::InvalidInput {
+                message: match error {
+                    core::DiagramError::Incomplete => "The diagram isn't complete yet.".to_owned(),
+                    core::DiagramError::Invalid(message) => message,
+                },
+            }
+        })?;
+    Ok(match format {
+        DiagramExportFormat::Svg => core::export::svg(&layout, dark),
+        DiagramExportFormat::Html => core::export::html(&layout),
+    })
+}
+
 /// Parse `path:10-20`, `path:10`, `path#L10-L20` or `path`.
 #[uniffi::export]
 pub fn parse_code_anchor(text: String) -> Option<CodeAnchor> {

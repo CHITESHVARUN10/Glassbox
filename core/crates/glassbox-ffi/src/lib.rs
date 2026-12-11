@@ -401,6 +401,118 @@ pub fn highlight(source: String, language: SourceLanguage) -> FfiResult<Vec<High
         .collect())
 }
 
+/// Lines of a file, 1-based and inclusive.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LineRange {
+    pub path: String,
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+/// How lines fared since a diagram was drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LineDrift {
+    Unchanged,
+    Moved,
+    Edited,
+    Removed,
+}
+
+/// Where a [`LineRange`] is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TracedRange {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub drift: LineDrift,
+}
+
+impl From<glassbox_core::checkpoint::MappedRange> for TracedRange {
+    fn from(range: glassbox_core::checkpoint::MappedRange) -> Self {
+        use glassbox_core::checkpoint::RangeDrift as D;
+        Self {
+            start_line: range.start,
+            end_line: range.end,
+            drift: match range.drift {
+                D::Unchanged => LineDrift::Unchanged,
+                D::Moved => LineDrift::Moved,
+                D::Edited => LineDrift::Edited,
+                D::Removed => LineDrift::Removed,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IssueSeverity {
+    Error,
+    Warning,
+    Note,
+}
+
+/// A code location found in command output.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct OutputIssue {
+    /// Project-relative.
+    pub path: String,
+    pub line: u32,
+    pub column: Option<u32>,
+    pub severity: IssueSeverity,
+    pub message: Option<String>,
+    /// 0-based line of the output it was found on.
+    pub output_line: u32,
+}
+
+impl From<glassbox_core::issues::OutputIssue> for OutputIssue {
+    fn from(issue: glassbox_core::issues::OutputIssue) -> Self {
+        use glassbox_core::issues::IssueSeverity as S;
+        Self {
+            path: issue.path,
+            line: issue.line,
+            column: issue.column,
+            severity: match issue.severity {
+                S::Error => IssueSeverity::Error,
+                S::Warning => IssueSeverity::Warning,
+                S::Note => IssueSeverity::Note,
+            },
+            message: issue.message,
+            output_line: issue.output_line,
+        }
+    }
+}
+
+/// Stops a [`highlight_cancellable`] call that's still running (the editor changed again).
+#[derive(uniffi::Object, Default)]
+pub struct HighlightCancellation {
+    flag: std::sync::atomic::AtomicUsize,
+}
+
+#[uniffi::export]
+impl HighlightCancellation {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Like [`highlight`], but stops early (with an error) once `cancellation` is cancelled.
+#[uniffi::export]
+pub fn highlight_cancellable(
+    source: String,
+    language: SourceLanguage,
+    cancellation: Arc<HighlightCancellation>,
+) -> FfiResult<Vec<HighlightSpan>> {
+    Ok(
+        highlight::highlight_with_cancellation(&source, language.into(), Some(&cancellation.flag))?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    )
+}
+
 /// Folder name a repository URL would be cloned into, or `None` if the URL is invalid.
 #[uniffi::export]
 pub fn repository_folder_name(url: String) -> Option<String> {
@@ -470,6 +582,17 @@ impl GlassboxEngine {
         Ok(self
             .inner
             .list_dir(&project_id, &relative_dir)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Project files and lines that command output points at (errors, failing tests, stack
+    /// frames), in order of appearance.
+    pub fn output_issues(&self, project_id: String, output: String) -> FfiResult<Vec<OutputIssue>> {
+        Ok(self
+            .inner
+            .output_issues(&project_id, &output)?
             .into_iter()
             .map(Into::into)
             .collect())
@@ -714,6 +837,24 @@ impl GlassboxEngine {
         Ok(self
             .agents
             .checkpoint_diff(&thread_id, &item_id, path.as_deref())?)
+    }
+
+    /// Where a diagram's code references (from an answer written at `since_ms`) are now,
+    /// following edits made since. `None` when that turn has no snapshot. Blocking (runs git).
+    pub fn trace_lines(
+        &self,
+        thread_id: String,
+        since_ms: i64,
+        ranges: Vec<LineRange>,
+    ) -> FfiResult<Option<Vec<TracedRange>>> {
+        let ranges: Vec<(String, u32, u32)> = ranges
+            .into_iter()
+            .map(|r| (r.path, r.start_line, r.end_line))
+            .collect();
+        Ok(self
+            .agents
+            .trace_lines(&thread_id, since_ms, &ranges)?
+            .map(|mapped| mapped.into_iter().map(Into::into).collect()))
     }
 
     /// Restore files a turn changed (all, or `paths`). Returns the reverted paths. Blocking.

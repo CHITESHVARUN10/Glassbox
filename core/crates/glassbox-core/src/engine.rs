@@ -1,12 +1,13 @@
 //! [`Engine`]: the single entry point the app talks to.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use crate::{
-    CoreError, Result, fs,
+    CoreError, Result, checkpoint, fs,
     highlight::{self, HighlightSpan},
     language::Language,
     project,
@@ -22,6 +23,11 @@ const DATABASE_FILE: &str = "glassbox.sqlite3";
 pub struct Engine {
     data_dir: PathBuf,
     store: Arc<Mutex<Store>>,
+    /// Project roots by id. File operations look the root up on every call; this keeps them
+    /// from queueing behind the database lock.
+    roots: Mutex<HashMap<String, PathBuf>>,
+    /// The in-memory engine's data folder is the shared temp folder: never delete in it.
+    owns_data_dir: bool,
 }
 
 impl Engine {
@@ -34,6 +40,8 @@ impl Engine {
         Ok(Self {
             data_dir,
             store: Arc::new(Mutex::new(store)),
+            roots: Mutex::new(HashMap::new()),
+            owns_data_dir: true,
         })
     }
 
@@ -42,6 +50,8 @@ impl Engine {
         Ok(Self {
             data_dir: std::env::temp_dir(),
             store: Arc::new(Mutex::new(Store::open_in_memory()?)),
+            roots: Mutex::new(HashMap::new()),
+            owns_data_dir: false,
         })
     }
 
@@ -105,16 +115,41 @@ impl Engine {
         Ok(project)
     }
 
-    /// Remove a project from recents. Never touches files on disk.
+    /// Remove a project from recents, along with Glassbox's own data for it (edit
+    /// checkpoints). Never touches the project's files.
     pub fn forget_project(&self, project_id: &str) -> Result<()> {
-        self.store().remove_project(project_id)
+        self.store().remove_project(project_id)?;
+        self.roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(project_id);
+        if self.owns_data_dir
+            && let Err(error) = checkpoint::remove_project_snapshots(&self.data_dir, project_id)
+        {
+            tracing::warn!(%error, "couldn't delete a forgotten project's checkpoints");
+        }
+        Ok(())
     }
 
     pub fn project_root(&self, project_id: &str) -> Result<PathBuf> {
-        self.store()
+        if let Some(root) = self
+            .roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(project_id)
+        {
+            return Ok(root.clone());
+        }
+        let root = self
+            .store()
             .project(project_id)?
             .map(|p| PathBuf::from(p.root_path))
-            .ok_or_else(|| CoreError::UnknownProject(project_id.to_owned()))
+            .ok_or_else(|| CoreError::UnknownProject(project_id.to_owned()))?;
+        self.roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project_id.to_owned(), root.clone());
+        Ok(root)
     }
 
     // ---- Files ------------------------------------------------------------------------
@@ -152,6 +187,21 @@ impl Engine {
 
     pub fn file_at(&self, project_id: &str, rev: &str, path: &str) -> Result<Option<String>> {
         vcs::file_at(&self.project_root(project_id)?, rev, path)
+    }
+
+    // ---- Command output ---------------------------------------------------------------
+
+    /// The project files and lines a command's output points at (errors, failing tests,
+    /// stack frames).
+    pub fn output_issues(
+        &self,
+        project_id: &str,
+        output: &str,
+    ) -> Result<Vec<crate::issues::OutputIssue>> {
+        Ok(crate::issues::find_issues(
+            output,
+            &self.project_root(project_id)?,
+        ))
     }
 
     // ---- Highlighting -----------------------------------------------------------------

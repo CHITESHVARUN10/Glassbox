@@ -7,7 +7,7 @@ use std::{
 };
 
 use glassbox_core::{
-    checkpoint::{ChangeKind, Checkpoints},
+    checkpoint::{ChangeKind, Checkpoints, MappedRange, map_range},
     store::{AgentThreadRow, Store},
 };
 use serde_json::Value;
@@ -51,6 +51,9 @@ struct TurnState {
     restart_when_idle: bool,
     /// Snapshot of the project taken before the turn (for its checkpoint).
     checkpoint_before: Option<String>,
+    /// The turn drew a diagram. Turns without a "before" snapshot (Explain mode) still take
+    /// an "after" one then, so the diagram's code references can follow later edits.
+    drew_diagram: bool,
 }
 
 struct PendingPermission {
@@ -651,6 +654,39 @@ impl AgentHub {
 
     /// Put files a turn changed back the way they were before it (all, or just `paths`).
     /// Returns the reverted paths; the checkpoint item is updated to show them as reverted.
+    /// Where line ranges a diagram pointed at are now. `since_ms` is when the answer holding
+    /// the diagram was written; its lines refer to the files as the agent left them at the end
+    /// of that turn (its "after" snapshot). `None` when there's no such snapshot (yet).
+    /// Blocking (runs git).
+    pub fn trace_lines(
+        &self,
+        thread_id: &str,
+        since_ms: i64,
+        ranges: &[(String, u32, u32)],
+    ) -> Result<Option<Vec<MappedRange>>> {
+        let row = self.inner.thread_row(thread_id)?;
+        let root = self.inner.project_root(&row.project_id)?;
+        let checkpoints = &self.inner.checkpoints;
+        let Some(snapshot) = checkpoints.snapshot_after(&row.project_id, &root, since_ms / 1000)?
+        else {
+            return Ok(None);
+        };
+        let mut hunks = std::collections::HashMap::new();
+        Ok(Some(
+            ranges
+                .iter()
+                .map(|(path, start, end)| {
+                    let changes = hunks.entry(path.clone()).or_insert_with(|| {
+                        checkpoints
+                            .line_changes(&row.project_id, &root, &snapshot, path)
+                            .unwrap_or_default()
+                    });
+                    map_range(changes, *start, *end)
+                })
+                .collect(),
+        ))
+    }
+
     pub fn revert_checkpoint(
         &self,
         thread_id: &str,
@@ -1030,6 +1066,7 @@ impl Inner {
                             layout.edges.len(),
                         );
                         if tool == "show_diagram" {
+                            self.mark_diagram(thread_id);
                             self.emit(AgentEvent::ShowDiagram {
                                 thread_id: thread_id.to_owned(),
                                 source,
@@ -1069,10 +1106,23 @@ impl Inner {
         Ok(())
     }
 
+    fn mark_diagram(&self, thread_id: &str) {
+        if let Some(turn) = self.turns.lock().unwrap().get_mut(thread_id)
+            && turn.running
+        {
+            turn.drew_diagram = true;
+        }
+    }
+
     fn persist_and_emit(&self, thread_id: &str, item: &TranscriptItem) {
         if item.status != ItemStatus::InProgress {
             match serde_json::to_string(item) {
                 Ok(payload) => {
+                    if !matches!(item.content, ItemContent::UserMessage { .. })
+                        && (payload.contains("```glassbox") || payload.contains("show_diagram"))
+                    {
+                        self.mark_diagram(thread_id);
+                    }
                     if let Err(error) = self.store.lock().unwrap().upsert_item(
                         thread_id,
                         &item.id,
@@ -1221,7 +1271,7 @@ impl Inner {
 
     /// End the current turn: report errors, mark idle, apply a deferred restart.
     fn finish_turn(self: &Arc<Self>, thread_id: &str, outcome: TurnOutcome) {
-        let (restart, checkpoint_before) = {
+        let (restart, checkpoint_before, drew_diagram) = {
             let mut turns = self.turns.lock().unwrap();
             let turn = turns.entry(thread_id.to_owned()).or_default();
             let was_running = turn.running;
@@ -1231,11 +1281,27 @@ impl Inner {
             if !was_running {
                 return;
             }
-            (restart, turn.checkpoint_before.take())
+            let drew_diagram = std::mem::take(&mut turn.drew_diagram);
+            (restart, turn.checkpoint_before.take(), drew_diagram)
         };
         if let Some(before) = checkpoint_before {
             let inner = Arc::clone(self);
             tokio::spawn(inner.checkpoint_after_turn(thread_id.to_owned(), before));
+        } else if drew_diagram {
+            let inner = Arc::clone(self);
+            let id = thread_id.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let result = inner.thread_row(&id).and_then(|row| {
+                    let root = inner.project_root(&row.project_id)?;
+                    inner
+                        .checkpoints
+                        .snapshot(&row.project_id, &root, "After agent turn")
+                        .map_err(AgentError::from)
+                });
+                if let Err(error) = result {
+                    tracing::warn!(%error, "failed to take a reference snapshot");
+                }
+            });
         }
         self.deny_pending(thread_id);
         if let TurnOutcome::Failed { message } = &outcome {

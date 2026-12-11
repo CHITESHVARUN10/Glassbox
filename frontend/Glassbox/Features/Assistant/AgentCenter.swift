@@ -106,7 +106,7 @@ final class ThreadState: Identifiable {
 /// Something an agent asked the app to show in a project's workspace (Glassbox MCP tools).
 enum WorkspaceSignal {
     case highlight(path: String, lines: ClosedRange<Int>, note: String?)
-    case showDiagram(source: String, autoplay: Bool)
+    case showDiagram(source: String, autoplay: Bool, threadID: String)
 }
 
 /// Progress of a command started in the run panel.
@@ -134,6 +134,10 @@ final class AgentCenter {
     @ObservationIgnored private var runSinks: [String: (RunSignal) -> Void] = [:]
     /// Run events that arrived before their run panel attached (start returns after spawning).
     @ObservationIgnored private var pendingRunSignals: [String: [RunSignal]] = [:]
+    /// Streamed text not shown yet, in arrival order. Tokens arrive far faster than the
+    /// transcript can re-render (each render re-parses the Markdown), so they're batched.
+    @ObservationIgnored private var pendingDeltas: [(thread: String, item: String, text: String)] = []
+    @ObservationIgnored private var deltaFlush: Task<Void, Never>?
 
     init(core: CoreService) {
         self.core = core
@@ -253,7 +257,38 @@ final class AgentCenter {
 
     // MARK: Events
 
+    private func queue(delta: String, item: String, thread: String) {
+        if let last = pendingDeltas.indices.last,
+           pendingDeltas[last].thread == thread, pendingDeltas[last].item == item {
+            pendingDeltas[last].text += delta
+        } else {
+            pendingDeltas.append((thread, item, delta))
+        }
+        guard deltaFlush == nil else { return }
+        deltaFlush = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
+            self?.flushDeltas()
+        }
+    }
+
+    private func flushDeltas() {
+        deltaFlush?.cancel()
+        deltaFlush = nil
+        let pending = pendingDeltas
+        pendingDeltas = []
+        for delta in pending {
+            threads[delta.thread]?.append(delta: delta.text, to: delta.item)
+        }
+    }
+
     private func handle(_ event: AgentEvent) {
+        if case .itemDelta(let threadID, let itemID, let delta) = event {
+            queue(delta: delta, item: itemID, thread: threadID)
+            return
+        }
+        // Everything else lands after the text streamed before it.
+        if !pendingDeltas.isEmpty { flushDeltas() }
         switch event {
         case .threadChanged(let thread):
             threads[thread.id]?.update(thread)
@@ -261,8 +296,8 @@ final class AgentCenter {
             threads[threadID]?.activity = activity
         case .itemUpserted(let threadID, let item):
             threads[threadID]?.upsert(item)
-        case .itemDelta(let threadID, let itemID, let delta):
-            threads[threadID]?.append(delta: delta, to: itemID)
+        case .itemDelta:
+            break
         case .permissionRequested(let request):
             threads[request.threadId]?.addPermission(request)
         case .permissionResolved(let threadID, let requestID):
@@ -279,7 +314,7 @@ final class AgentCenter {
             let lines = Int(start)...Int(max(start, end))
             route(.highlight(path: path, lines: lines, note: note), thread: threadID)
         case .showDiagram(let threadID, let source, let autoplay):
-            route(.showDiagram(source: source, autoplay: autoplay), thread: threadID)
+            route(.showDiagram(source: source, autoplay: autoplay, threadID: threadID), thread: threadID)
         case .runOutput(let runID, let text):
             route(.output(text), run: runID)
         case .runFinished(let runID, let exitCode, let duration):

@@ -250,6 +250,8 @@ struct DiagramCanvas: View {
     /// Nodes whose code is under the editor's cursor.
     var focusedNodes: Set<String> = []
     var animatesEntrance = true
+    /// Boxes whose code the last run complained about.
+    var issues: [String: DiagramIssueMark] = [:]
     var onSelectNode: ((DiagramNode) -> Void)?
 
     @Environment(ThemeStore.self) private var themeStore
@@ -292,6 +294,14 @@ struct DiagramCanvas: View {
                     .opacity(hidden.contains(node.id) ? 0 : 1)
                     .allowsHitTesting(!hidden.contains(node.id))
             }
+            ForEach(layout.nodes.filter { issues[$0.id] != nil && !hidden.contains($0.id) }, id: \.id) { node in
+                if let mark = issues[node.id] {
+                    IssueMarkView(mark: mark, size: CGSize(width: node.width, height: node.height))
+                        .position(x: node.x + node.width / 2, y: node.y + node.height / 2)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
             if let axis = layout.axis {
                 playhead(axis)
                     .allowsHitTesting(false)
@@ -321,6 +331,7 @@ struct DiagramCanvas: View {
         .animation(.easeInOut(duration: 0.25), value: player.simulatedState)
         .animation(.snappy, value: player.collapsed)
         .animation(.easeOut(duration: 0.15), value: hoveredNode)
+        .animation(.easeOut(duration: 0.3), value: issues)
         .onAppear {
             if animatesEntrance && !reduceMotion {
                 withAnimation { revealed = true }
