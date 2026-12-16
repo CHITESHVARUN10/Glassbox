@@ -57,7 +57,7 @@ import Testing
         state.upsert(TranscriptItem(id: "a", content: .agentMessage(text: "Hel"), status: .inProgress, createdAt: 2))
         state.append(delta: "lo", to: "a")
         // Loading history keeps the live item that arrived first.
-        state.replaceItems([TranscriptItem(id: "u", content: .userMessage(text: "Hi", selection: nil), status: .completed, createdAt: 1)])
+        state.replaceItems([TranscriptItem(id: "u", content: .userMessage(text: "Hi", selection: nil, clip: nil), status: .completed, createdAt: 1)])
         #expect(state.items.map(\.id) == ["u", "a"])
         #expect(state.items[1].content == .agentMessage(text: "Hello"))
         state.append(delta: "!", to: "a")
@@ -69,7 +69,7 @@ import Testing
             TranscriptItem(id: id, content: .toolCall(tool: kind, title: id, detail: nil, output: nil), status: .completed, createdAt: 0)
         }
         let items = [
-            TranscriptItem(id: "u", content: .userMessage(text: "Hi", selection: nil), status: .completed, createdAt: 0),
+            TranscriptItem(id: "u", content: .userMessage(text: "Hi", selection: nil, clip: nil), status: .completed, createdAt: 0),
             TranscriptItem(id: "r", content: .reasoning(text: "hmm"), status: .completed, createdAt: 0),
             tool("read", .read),
             tool("find", .execute),

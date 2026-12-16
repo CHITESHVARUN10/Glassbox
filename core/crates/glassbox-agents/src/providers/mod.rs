@@ -290,11 +290,12 @@ impl Session {
     }
 
     /// Start a turn. Returns once the agent accepted the input; progress arrives as events.
-    pub(crate) async fn prompt(&self, text: String) -> Result<()> {
+    /// `images` are attached where the agent accepts images.
+    pub(crate) async fn prompt(&self, text: String, images: Vec<PathBuf>) -> Result<()> {
         match self {
-            Session::Codex(s) => s.prompt(text).await,
-            Session::Claude(s) => s.prompt(text).await,
-            Session::Acp(s) => s.prompt(text).await,
+            Session::Codex(s) => s.prompt(text, &images).await,
+            Session::Claude(s) => s.prompt(text, &images).await,
+            Session::Acp(s) => s.prompt(text, &images).await,
         }
     }
 
@@ -309,8 +310,8 @@ impl Session {
     pub(crate) async fn compact(&self) -> Result<()> {
         match self {
             Session::Codex(s) => s.compact().await,
-            Session::Claude(s) => s.prompt("/compact".into()).await,
-            Session::Acp(s) => s.prompt("/compact".into()).await,
+            Session::Claude(s) => s.prompt("/compact".into(), &[]).await,
+            Session::Acp(s) => s.prompt("/compact".into(), &[]).await,
         }
     }
 
@@ -320,5 +321,81 @@ impl Session {
             Session::Claude(s) => s.shutdown().await,
             Session::Acp(s) => s.shutdown().await,
         }
+    }
+}
+
+/// An image attached to a prompt, read for agents that take inline (base64) images.
+pub(crate) struct InlineImage {
+    pub mime_type: &'static str,
+    pub base64: String,
+}
+
+impl InlineImage {
+    /// Unreadable files are skipped (logged): the prompt still describes the clip in text.
+    pub(crate) fn read_all(paths: &[PathBuf]) -> Vec<InlineImage> {
+        paths
+            .iter()
+            .filter_map(|path| match std::fs::read(path) {
+                Ok(bytes) => Some(InlineImage {
+                    mime_type: image_mime_type(path),
+                    base64: base64(&bytes),
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "couldn't read a prompt image");
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+fn image_mime_type(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/png",
+    }
+}
+
+/// Standard base64 with padding.
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::base64;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
     }
 }

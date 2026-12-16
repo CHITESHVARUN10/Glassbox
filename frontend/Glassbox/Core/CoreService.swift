@@ -99,8 +99,8 @@ nonisolated final class CoreService: Sendable {
         try engine.agentThreadItems(threadId: threadID)
     }
 
-    @concurrent func sendAgentMessage(threadID: String, text: String, selection: SelectionContext?) async throws {
-        try engine.sendAgentMessage(threadId: threadID, text: text, selection: selection)
+    @concurrent func sendAgentMessage(threadID: String, text: String, selection: SelectionContext?, clip: ReadingClip? = nil) async throws {
+        try engine.sendAgentMessage(threadId: threadID, text: text, selection: selection, clip: clip)
     }
 
     @concurrent func externalSessions(projectID: String) async throws -> [ExternalSession] {

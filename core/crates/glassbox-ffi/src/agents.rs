@@ -140,11 +140,57 @@ impl From<SelectionContext> for a::SelectionContext {
     }
 }
 
+/// Part of an article or PDF the user clipped in the reader (or the whole article).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ReadingClip {
+    pub source_title: String,
+    /// Web address, or the PDF's path on disk.
+    pub source_url: Option<String>,
+    /// Where in the article: "Heading › Subheading", "Page 4 · 3.2 Results".
+    pub section: Option<String>,
+    /// The text inside the clip (the whole article's text when `whole_article`).
+    pub text: String,
+    /// Text around the clip, for context.
+    pub context: Option<String>,
+    /// A PNG of the clipped region (absolute path).
+    pub image_path: Option<String>,
+    pub whole_article: bool,
+}
+
+impl From<a::ReadingClip> for ReadingClip {
+    fn from(c: a::ReadingClip) -> Self {
+        Self {
+            source_title: c.source_title,
+            source_url: c.source_url,
+            section: c.section,
+            text: c.text,
+            context: c.context,
+            image_path: c.image_path,
+            whole_article: c.whole_article,
+        }
+    }
+}
+
+impl From<ReadingClip> for a::ReadingClip {
+    fn from(c: ReadingClip) -> Self {
+        Self {
+            source_title: c.source_title,
+            source_url: c.source_url,
+            section: c.section,
+            text: c.text,
+            context: c.context,
+            image_path: c.image_path,
+            whole_article: c.whole_article,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum ItemContent {
     UserMessage {
         text: String,
         selection: Option<SelectionContext>,
+        clip: Option<ReadingClip>,
     },
     AgentMessage {
         text: String,
@@ -178,9 +224,14 @@ pub enum ItemContent {
 impl From<a::ItemContent> for ItemContent {
     fn from(c: a::ItemContent) -> Self {
         match c {
-            a::ItemContent::UserMessage { text, selection } => Self::UserMessage {
+            a::ItemContent::UserMessage {
+                text,
+                selection,
+                clip,
+            } => Self::UserMessage {
                 text,
                 selection: selection.map(Into::into),
+                clip: clip.map(Into::into),
             },
             a::ItemContent::AgentMessage { text } => Self::AgentMessage { text },
             a::ItemContent::Reasoning { text } => Self::Reasoning { text },

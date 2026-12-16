@@ -471,7 +471,8 @@ struct DiagramPanel: View {
                 layout: layout,
                 source: presentation.source,
                 player: player,
-                showsCode: $workspace.diagramShowsCode,
+                // Next to an article the reader is already underneath.
+                showsCode: workspace.showsReader ? nil : $workspace.diagramShowsCode,
                 onClose: { workspace.diagram = nil }
             )
             .padding(.horizontal, 14)

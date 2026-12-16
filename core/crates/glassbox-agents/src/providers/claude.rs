@@ -9,7 +9,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -203,11 +203,24 @@ impl ClaudeSession {
         })
     }
 
-    pub(crate) async fn prompt(&self, text: String) -> Result<()> {
+    pub(crate) async fn prompt(&self, text: String, images: &[PathBuf]) -> Result<()> {
         self.state.lock().unwrap().interrupted = false;
+        let images = super::InlineImage::read_all(images);
+        let content = if images.is_empty() {
+            json!(text)
+        } else {
+            let mut blocks = vec![json!({ "type": "text", "text": text })];
+            blocks.extend(images.into_iter().map(|image| {
+                json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": image.mime_type, "data": image.base64 },
+                })
+            }));
+            json!(blocks)
+        };
         write_line(
             &self.stdin,
-            &json!({ "type": "user", "message": { "role": "user", "content": text } }),
+            &json!({ "type": "user", "message": { "role": "user", "content": content } }),
         )
         .await
     }

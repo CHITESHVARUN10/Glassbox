@@ -110,6 +110,7 @@ fn claude_round_trip_and_sticky_resume() {
         &thread.id,
         "What does main.py print? Reply with only the printed text.",
         None,
+        None,
     )
     .unwrap();
     let (outcome, text) = wait_for_turn(&events, &thread.id);
@@ -127,6 +128,7 @@ fn claude_round_trip_and_sticky_resume() {
     hub2.send_message(
         &thread.id,
         "Which file did I ask you about? Reply with only the file name.",
+        None,
         None,
     )
     .unwrap();
@@ -168,6 +170,7 @@ fn claude_explain_mode_blocks_writes() {
         &thread.id,
         "Create a file named created.txt containing the word hi.",
         None,
+        None,
     )
     .unwrap();
     let (outcome, _) = wait_for_turn(&events, &thread.id);
@@ -196,6 +199,7 @@ fn codex_round_trip_and_sticky_resume() {
         &thread.id,
         "What does main.py print? Reply with only the printed text.",
         None,
+        None,
     )
     .unwrap();
     let (outcome, text) = wait_for_turn(&events, &thread.id);
@@ -210,6 +214,7 @@ fn codex_round_trip_and_sticky_resume() {
     hub2.send_message(
         &thread.id,
         "Which file did I ask you about? Reply with only the file name.",
+        None,
         None,
     )
     .unwrap();

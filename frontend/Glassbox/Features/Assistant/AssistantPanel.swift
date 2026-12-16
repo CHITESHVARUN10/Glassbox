@@ -419,18 +419,51 @@ private struct Composer: View {
     }
 
     private var placeholder: String {
-        "Ask about this project…"
+        if workspace.pendingClip != nil { return "Ask about this clip…" }
+        return workspace.showsReader ? "Ask about what you're reading…" : "Ask about this project…"
     }
 
     private func send() {
         guard canSend else { return }
-        let selection = workspace.selectionContext()
-        Task { await model.send(selection: selection) }
+        let selection = workspace.showsReader ? nil : workspace.selectionContext()
+        let clip = workspace.pendingClip
+        Task {
+            if await model.send(selection: selection, clip: clip), let clip, workspace.pendingClip?.id == clip.id {
+                workspace.pendingClip = nil
+            }
+        }
     }
 
     @ViewBuilder
     private var selectionChip: some View {
-        if let document = workspace.activeDocument, let lines = document.cursor.selectedLines {
+        if let clip = workspace.pendingClip {
+            HStack(spacing: 6) {
+                if let image = clip.image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 22, height: 16)
+                        .clipShape(.rect(cornerRadius: 3))
+                } else {
+                    Image(systemName: "doc.text")
+                }
+                Text(clip.label).lineLimit(1).truncationMode(.tail)
+                Button {
+                    workspace.pendingClip = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .buttonStyle(.plain)
+                .help("Don't send the clip")
+            }
+            .font(.caption)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.tint.opacity(0.15), in: .capsule)
+            .foregroundStyle(.tint)
+            .help("Your clip from the reader is sent with the next message")
+        } else if !workspace.showsReader, let document = workspace.activeDocument, let lines = document.cursor.selectedLines {
             let label = lines.count > 1 ? "\(document.name):\(lines.lowerBound)–\(lines.upperBound)" : "\(document.name):\(lines.lowerBound)"
             HStack(spacing: 6) {
                 Image(systemName: "text.cursor")

@@ -86,6 +86,19 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                     .glassSurface(in: .capsule, interactive: true)
                     .help("Clone a git repository (⇧⌘O)")
+
+                    Button {
+                        Task { await appModel.openReadingRoom() }
+                    } label: {
+                        Label("Read an Article…", systemImage: "text.book.closed")
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .glassSurface(in: .capsule, interactive: true)
+                    .help("Read a blog post, article or PDF and clip parts of it to have them explained")
                 }
                 .controlSize(.large)
             }

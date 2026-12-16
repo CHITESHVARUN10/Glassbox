@@ -49,6 +49,8 @@ struct TurnState {
     retried: bool,
     /// Restart the process (to apply a new permission level) once the turn ends.
     restart_when_idle: bool,
+    /// Images sent with the last prompt (a reading clip).
+    last_images: Vec<std::path::PathBuf>,
     /// Snapshot of the project taken before the turn (for its checkpoint).
     checkpoint_before: Option<String>,
     /// The turn drew a diagram. Turns without a "before" snapshot (Explain mode) still take
@@ -416,8 +418,9 @@ impl AgentHub {
         thread_id: &str,
         text: &str,
         selection: Option<SelectionContext>,
+        clip: Option<ReadingClip>,
     ) -> Result<()> {
-        self.send(thread_id, text, selection, None)
+        self.send(thread_id, text, selection, clip, None)
     }
 
     /// Ask the thread's agent how the project changed between two commits (`to` = `None`: the
@@ -468,7 +471,7 @@ impl AgentHub {
             text.push_str(": ");
             text.push_str(focus);
         }
-        self.send(thread_id, &text, None, Some(instructions))
+        self.send(thread_id, &text, None, None, Some(instructions))
     }
 
     fn send(
@@ -476,6 +479,7 @@ impl AgentHub {
         thread_id: &str,
         text: &str,
         selection: Option<SelectionContext>,
+        clip: Option<ReadingClip>,
         agent_text: Option<String>,
     ) -> Result<()> {
         let text = text.trim();
@@ -493,9 +497,16 @@ impl AgentHub {
             }
             *turn = TurnState {
                 running: true,
-                last_prompt: Some(
-                    agent_text.unwrap_or_else(|| format_user_message(text, selection.as_ref())),
-                ),
+                last_prompt: Some(agent_text.unwrap_or_else(|| {
+                    format_user_message(text, selection.as_ref(), clip.as_ref())
+                })),
+                last_images: clip
+                    .as_ref()
+                    .and_then(|c| c.image_path.as_ref())
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_file())
+                    .into_iter()
+                    .collect(),
                 used_resume_cursor: row.resume_cursor.is_some(),
                 ..TurnState::default()
             };
@@ -506,6 +517,7 @@ impl AgentHub {
             content: ItemContent::UserMessage {
                 text: text.to_owned(),
                 selection,
+                clip,
             },
             status: ItemStatus::Completed,
             created_at: now_millis(),
@@ -1227,9 +1239,13 @@ impl Inner {
     async fn run_prompt(self: &Arc<Self>, thread_id: &str) {
         let prompt = {
             let turns = self.turns.lock().unwrap();
-            turns.get(thread_id).and_then(|t| t.last_prompt.clone())
+            turns
+                .get(thread_id)
+                .and_then(|t| Some((t.last_prompt.clone()?, t.last_images.clone())))
         };
-        let Some(prompt) = prompt else { return };
+        let Some((prompt, images)) = prompt else {
+            return;
+        };
         self.checkpoint_before_turn(thread_id).await;
         let result = match self.ensure_session(thread_id).await {
             Ok(session) => {
@@ -1237,7 +1253,7 @@ impl Inner {
                     thread_id: thread_id.to_owned(),
                     activity: ThreadActivity::Running,
                 });
-                session.prompt(prompt).await
+                session.prompt(prompt, images).await
             }
             Err(error) => Err(error),
         };

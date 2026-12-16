@@ -751,16 +751,21 @@ impl GlassboxEngine {
             .collect())
     }
 
-    /// Returns immediately; the reply streams through the listener.
+    /// Returns immediately; the reply streams through the listener. `clip` is part of an
+    /// article the user clipped in the reader (its image is attached for the agent).
     pub fn send_agent_message(
         &self,
         thread_id: String,
         text: String,
         selection: Option<SelectionContext>,
+        clip: Option<ReadingClip>,
     ) -> FfiResult<()> {
-        Ok(self
-            .agents
-            .send_message(&thread_id, &text, selection.map(Into::into))?)
+        Ok(self.agents.send_message(
+            &thread_id,
+            &text,
+            selection.map(Into::into),
+            clip.map(Into::into),
+        )?)
     }
 
     /// Ask the thread's agent how the project changed between two commits (`to` = `None`: the

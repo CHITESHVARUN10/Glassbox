@@ -601,6 +601,7 @@ fn acp_items(updates: &[Value], root: &Path) -> Vec<TranscriptItem> {
                     "user_message_chunk" => ItemContent::UserMessage {
                         text: text.to_owned(),
                         selection: None,
+                        clip: None,
                     },
                     "agent_message_chunk" => ItemContent::AgentMessage {
                         text: text.to_owned(),
@@ -695,6 +696,7 @@ fn user(id: &str, text: &str, created_at: i64) -> TranscriptItem {
         content: ItemContent::UserMessage {
             text: clip(strip_preamble(text), MAX_TEXT),
             selection: None,
+            clip: None,
         },
         status: ItemStatus::Completed,
         created_at,
@@ -705,12 +707,17 @@ fn user(id: &str, text: &str, created_at: i64) -> TranscriptItem {
 /// prompt.
 fn strip_preamble(text: &str) -> &str {
     const END: &str = "</glassbox-instructions>";
-    match (
+    let text = match (
         text.trim_start().starts_with("<glassbox-instructions>"),
         text.find(END),
     ) {
         (true, Some(end)) => text[end + END.len()..].trim_start(),
         _ => text,
+    };
+    // A reading clip's context follows what the user typed.
+    match text.find(&format!("\n\n{}", crate::prompt::CLIP_TAG)) {
+        Some(start) => text[..start].trim_end(),
+        None => text,
     }
 }
 
@@ -877,6 +884,11 @@ mod tests {
             "How?"
         );
         assert_eq!(strip_preamble("Plain"), "Plain");
+        // A reading clip's context is Glassbox's, not what the user typed.
+        assert_eq!(
+            strip_preamble("Explain this\n\n<reading-clip title=\"Raft\">\nText\n</reading-clip>"),
+            "Explain this"
+        );
     }
 
     #[test]

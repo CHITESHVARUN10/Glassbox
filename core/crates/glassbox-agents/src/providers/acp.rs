@@ -61,6 +61,8 @@ pub struct AcpSession {
     /// New sessions get Glassbox's instructions prepended to the first prompt (ACP has no
     /// system-prompt parameter).
     needs_instructions: AtomicBool,
+    /// The agent accepts image content in prompts.
+    supports_images: bool,
 }
 
 impl AcpSession {
@@ -98,6 +100,8 @@ impl AcpSession {
             .await
             .map_err(|e| AgentError::Spawn(stderr.summary().unwrap_or_else(|| e.to_string())))?;
         let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
+        let supports_images =
+            init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
         let cwd = config.cwd.to_string_lossy().into_owned();
         let supports_http_mcp =
             init["agentCapabilities"]["mcpCapabilities"]["http"].as_bool() == Some(true);
@@ -167,10 +171,11 @@ impl AcpSession {
             state,
             emitter,
             needs_instructions: AtomicBool::new(needs_instructions),
+            supports_images,
         })
     }
 
-    pub(crate) async fn prompt(&self, text: String) -> Result<()> {
+    pub(crate) async fn prompt(&self, text: String, images: &[PathBuf]) -> Result<()> {
         let text = if self.needs_instructions.swap(false, Ordering::SeqCst) {
             format!(
                 "<glassbox-instructions>\n{GLASSBOX_INSTRUCTIONS}\n</glassbox-instructions>\n\n{text}"
@@ -181,6 +186,13 @@ impl AcpSession {
         self.state.lock().unwrap().turn += 1;
         self.emitter.emit(ProviderEvent::TurnStarted);
 
+        let mut prompt = vec![json!({ "type": "text", "text": text })];
+        if self.supports_images {
+            prompt.extend(super::InlineImage::read_all(images).into_iter().map(|image| {
+                json!({ "type": "image", "mimeType": image.mime_type, "data": image.base64 })
+            }));
+        }
+
         // `session/prompt` resolves only when the turn ends.
         let rpc = Arc::clone(&self.rpc);
         let emitter = self.emitter.clone();
@@ -189,7 +201,7 @@ impl AcpSession {
             let result = rpc
                 .request(
                     "session/prompt",
-                    json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] }),
+                    json!({ "sessionId": session_id, "prompt": prompt }),
                 )
                 .await;
             let outcome = match result {
@@ -770,7 +782,7 @@ mod tests {
                 .await
                 .expect("ACP session starts");
         session
-            .prompt("Reply with exactly: pong".into())
+            .prompt("Reply with exactly: pong".into(), &[])
             .await
             .unwrap();
 

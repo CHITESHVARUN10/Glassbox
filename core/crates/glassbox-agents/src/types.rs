@@ -139,6 +139,25 @@ pub struct SelectionContext {
     pub text: String,
 }
 
+/// Part of an article or PDF the user clipped in the reader (or the whole article).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingClip {
+    /// The article's title.
+    pub source_title: String,
+    /// Web address, or the PDF's path on disk.
+    pub source_url: Option<String>,
+    /// Where in the article: "Heading › Subheading", "Page 4 · 3.2 Results".
+    pub section: Option<String>,
+    /// The text inside the clip (the whole article's text when `whole_article`).
+    pub text: String,
+    /// Text around the clip, for context.
+    pub context: Option<String>,
+    /// A PNG of the clipped region (absolute path).
+    pub image_path: Option<String>,
+    #[serde(default)]
+    pub whole_article: bool,
+}
+
 /// The payload of a transcript entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -146,6 +165,8 @@ pub enum ItemContent {
     UserMessage {
         text: String,
         selection: Option<SelectionContext>,
+        #[serde(default)]
+        clip: Option<ReadingClip>,
     },
     AgentMessage {
         text: String,

@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -277,10 +278,16 @@ impl CodexSession {
         })
     }
 
-    pub(crate) async fn prompt(&self, text: String) -> Result<()> {
+    pub(crate) async fn prompt(&self, text: String, images: &[PathBuf]) -> Result<()> {
+        let mut input = vec![json!({ "type": "text", "text": text, "text_elements": [] })];
+        input.extend(
+            images
+                .iter()
+                .map(|path| json!({ "type": "localImage", "path": path })),
+        );
         let mut params = json!({
             "threadId": self.thread_id,
-            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+            "input": input,
         });
         if let Some(model) = &self.model {
             params["model"] = json!(model);

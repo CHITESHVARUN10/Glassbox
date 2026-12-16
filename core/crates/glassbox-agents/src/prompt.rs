@@ -1,6 +1,6 @@
 //! Instructions and prompt formatting shared by all providers.
 
-use crate::types::SelectionContext;
+use crate::types::{ReadingClip, SelectionContext};
 
 /// Appended to each provider's system/developer instructions.
 pub(crate) const GLASSBOX_INSTRUCTIONS: &str = "\
@@ -112,9 +112,21 @@ with questions like \"what does this do?\". `check_diagram` validates a diagram 
 write it and says exactly what is wrong. `show_diagram` also opens it in the large canvas; still \
 include the ```glassbox block in your answer so it is saved with the chat.";
 
-/// The text sent to the agent for a user message, including any selected code.
-pub(crate) fn format_user_message(text: &str, selection: Option<&SelectionContext>) -> String {
-    match selection {
+/// Marks where Glassbox's context for a reading clip starts in a user message (so imported
+/// sessions can show just what the user typed).
+pub(crate) const CLIP_TAG: &str = "<reading-clip";
+
+/// Longest clip or article text sent to the agent.
+const MAX_CLIP_TEXT: usize = 60_000;
+const MAX_CLIP_CONTEXT: usize = 6_000;
+
+/// The text sent to the agent for a user message, including any selected code or reading clip.
+pub(crate) fn format_user_message(
+    text: &str,
+    selection: Option<&SelectionContext>,
+    clip: Option<&ReadingClip>,
+) -> String {
+    let mut message = match selection {
         None => text.to_owned(),
         Some(selection) => {
             let lines = if selection.start_line == selection.end_line {
@@ -128,7 +140,84 @@ pub(crate) fn format_user_message(text: &str, selection: Option<&SelectionContex
                 code = selection.text.trim_end_matches('\n'),
             )
         }
+    };
+    if let Some(clip) = clip {
+        message.push_str("\n\n");
+        message.push_str(&format_clip(clip));
     }
+    message
+}
+
+fn format_clip(clip: &ReadingClip) -> String {
+    let attribute = |s: &str| s.replace(['"', '\n'], " ");
+    let mut out = format!("{CLIP_TAG} title=\"{}\"", attribute(&clip.source_title));
+    if let Some(url) = &clip.source_url {
+        out.push_str(&format!(" source=\"{}\"", attribute(url)));
+    }
+    if let Some(section) = clip.section.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(" section=\"{}\"", attribute(section)));
+    }
+    out.push_str(">\n");
+    if clip.whole_article {
+        out.push_str(
+            "The user is reading this article in Glassbox's reader and is asking about the whole \
+             of it. Its text:\n\n",
+        );
+        out.push_str(&truncate(clip.text.trim(), MAX_CLIP_TEXT));
+        out.push('\n');
+    } else {
+        out.push_str(
+            "The user is reading this article in Glassbox's reader and clipped the part they are \
+             asking about",
+        );
+        out.push_str(if clip.image_path.is_some() {
+            ". The clipped region is attached as an image (it may contain figures, code or \
+             equations the text below misses).\n\n"
+        } else {
+            ".\n\n"
+        });
+        let text = clip.text.trim();
+        if text.is_empty() {
+            out.push_str("The clip contains no selectable text; rely on the image.\n");
+        } else {
+            out.push_str("Text inside the clip:\n\"\"\"\n");
+            out.push_str(&truncate(text, MAX_CLIP_TEXT));
+            out.push_str("\n\"\"\"\n");
+        }
+        if let Some(context) = clip
+            .context
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            out.push_str("\nThe text around it, for context only:\n\"\"\"\n");
+            out.push_str(&truncate(context, MAX_CLIP_CONTEXT));
+            out.push_str("\n\"\"\"\n");
+        }
+    }
+    out.push_str(
+        "\nAnswer about the article's ideas, not this project's code (no code references unless \
+         the user asks about the project). Explain in plain language first, then go deeper. When a \
+         picture helps, include a ```glassbox diagram without `code` fields, and make it \
+         interactive: steps that walk through the idea in order, `scenarios` for alternative \
+         paths or cases, a `state` machine when things change state, a `timeline` for sequences \
+         in time, `layers` for stacked abstractions, packets for data that changes along the way, \
+         or a `mindmap` for how concepts relate. If you have the `show_diagram` tool, also open \
+         the diagram on the canvas with it.\n</reading-clip>",
+    );
+    out
+}
+
+/// At most `max` bytes of `text`, cut at a character boundary, with a marker when cut.
+fn truncate(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[… truncated]", &text[..end])
 }
 
 /// One side of a commit comparison.
@@ -238,9 +327,41 @@ mod tests {
             end_line: 5,
             text: "let x = 1;\n".into(),
         };
-        let message = format_user_message("What is this?", Some(&selection));
+        let message = format_user_message("What is this?", Some(&selection), None);
         assert!(message.contains("lines 3-5 of `src/a.rs`"));
         assert!(message.contains("```\nlet x = 1;\n```"));
+    }
+
+    #[test]
+    fn includes_a_reading_clip() {
+        let clip = ReadingClip {
+            source_title: "How \"Raft\" works".into(),
+            source_url: Some("https://example.com/raft".into()),
+            section: Some("Leader election › Terms".into()),
+            text: "Each term begins with an election.".into(),
+            context: Some("Raft divides time into terms.".into()),
+            image_path: Some("/tmp/clip.png".into()),
+            whole_article: false,
+        };
+        let message = format_user_message("Explain this", None, Some(&clip));
+        assert!(message.starts_with("Explain this\n\n<reading-clip title=\"How  Raft  works\""));
+        assert!(message.contains("section=\"Leader election › Terms\""));
+        assert!(message.contains("attached as an image"));
+        assert!(message.contains("\"\"\"\nEach term begins with an election.\n\"\"\""));
+        assert!(message.contains("Raft divides time into terms."));
+        assert!(message.ends_with("</reading-clip>"));
+
+        let article = ReadingClip {
+            text: "word ".repeat(20_000),
+            image_path: None,
+            context: None,
+            whole_article: true,
+            ..clip
+        };
+        let message = format_user_message("Summarize", None, Some(&article));
+        assert!(message.contains("whole of it"));
+        assert!(message.contains("[… truncated]"));
+        assert!(!message.contains("attached as an image"));
     }
 
     /// The example in the instructions must be a diagram Glassbox can draw.

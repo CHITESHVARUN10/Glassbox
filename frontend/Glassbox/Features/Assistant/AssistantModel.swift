@@ -232,28 +232,38 @@ final class AssistantModel {
 
     // MARK: Turns
 
-    func send(selection: SelectionContext?) async {
+    @discardableResult
+    func send(selection: SelectionContext?, clip: ReaderClip? = nil) async -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        await send(text: text, selection: selection)
+        guard !text.isEmpty else { return false }
+        return await send(text: text, selection: selection, clip: clip)
     }
 
-    func send(text: String, selection: SelectionContext?) async {
+    /// Returns whether the message went out. `clip` is part of an article from the reader.
+    @discardableResult
+    func send(text: String, selection: SelectionContext?, clip: ReaderClip? = nil) async -> Bool {
         var thread = selectedThread
         if thread == nil {
             thread = await newThread(provider: nextChat.provider)
         }
-        guard let thread, !thread.isBusy else { return }
+        guard let thread, !thread.isBusy else { return false }
         let previousDraft = draft
         draft = ""
         thread.activity = .starting
         do {
-            try await core.sendAgentMessage(threadID: thread.id, text: text, selection: includeSelection ? selection : nil)
+            try await core.sendAgentMessage(
+                threadID: thread.id,
+                text: text,
+                selection: includeSelection ? selection : nil,
+                clip: clip?.readingClip
+            )
             includeSelection = true
+            return true
         } catch {
             thread.activity = .idle
             draft = previousDraft
             errorMessage = error.userMessage
+            return false
         }
     }
 

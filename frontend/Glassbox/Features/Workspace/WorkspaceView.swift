@@ -47,6 +47,15 @@ struct WorkspaceView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
+                    withAnimation(.snappy) { model.showsReader.toggle() }
+                } label: {
+                    Label("Reader", systemImage: model.showsReader ? "text.book.closed.fill" : "text.book.closed")
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .help("Read an article or PDF and clip parts of it to ask about (⇧⌘R)")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
                     withAnimation(.snappy) { model.showsRunPanel.toggle() }
                 } label: {
                     Label("Run", systemImage: "terminal")
@@ -75,6 +84,9 @@ struct WorkspaceView: View {
         .environment(\.openDiagram, DiagramOpener { layout, source, origin in
             withAnimation(.snappy) { model.diagram = DiagramPresentation(layout: layout, source: source, origin: origin) }
         })
+        .environment(\.openInReader) { address in
+            withAnimation(.snappy) { model.openReader(address) }
+        }
         .environment(\.runCommand, CommandRunner { command in
             model.run.command = command
             withAnimation(.snappy) { model.showsRunPanel = true }
@@ -183,7 +195,18 @@ private struct EditorArea: View {
     let model: WorkspaceModel
 
     var body: some View {
-        if let diagram = model.diagram, !model.diagramShowsCode {
+        if model.showsReader {
+            // Reading: the article, with a diagram about it above (a SwiftUI split; AppKit's
+            // split view mis-sizes panes that hold the web view).
+            VStack(spacing: 0) {
+                ReaderSplit(model: model)
+                if model.showsRunPanel {
+                    Divider()
+                    RunPanel(run: model.run, workspace: model)
+                        .frame(height: 220)
+                }
+            }
+        } else if let diagram = model.diagram, !model.diagramShowsCode {
             // The diagram is the main thing: it takes the whole area.
             if model.showsRunPanel {
                 VSplitView {
@@ -219,6 +242,7 @@ private struct EditorArea: View {
             editor
         }
     }
+
 
     private var editor: some View {
         VStack(spacing: 0) {
@@ -282,6 +306,55 @@ private struct EditorArea: View {
             }
         }
         .animation(.snappy, value: model.codeNote)
+    }
+}
+
+/// The reader, with the open diagram (if any) above it and a draggable divider between.
+private struct ReaderSplit: View {
+    let model: WorkspaceModel
+    @AppStorage("reader.diagramFraction") private var fraction = 0.5
+    @State private var dragStart: Double?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let total = proxy.size.height
+            VStack(spacing: 0) {
+                if let diagram = model.diagram {
+                    DiagramPanel(presentation: diagram, workspace: model)
+                        .id(diagram.id)
+                        .frame(height: max(220, min(total - 200, total * fraction)))
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    divider(total: total)
+                }
+                ReaderView(reader: model.reader, workspace: model)
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: model.diagram?.id)
+    }
+
+    private func divider(total: Double) -> some View {
+        Rectangle()
+            .fill(.separator)
+            .frame(height: 1)
+            .overlay {
+                Color.clear
+                    .frame(height: 9)
+                    .contentShape(.rect)
+                    .onHover { inside in
+                        if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = dragStart ?? fraction
+                                dragStart = start
+                                fraction = min(0.8, max(0.2, start + value.translation.height / max(total, 1)))
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+            }
+            .zIndex(1)
     }
 }
 

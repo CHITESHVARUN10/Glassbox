@@ -36,6 +36,16 @@ final class WorkspaceModel {
         didSet { if changes != nil { diagram = nil } }
     }
     var showsRunPanel = false
+    /// The reader (an article or PDF) takes the editor's place.
+    var showsReader = false
+    /// A clip from the reader waiting for the user's question.
+    var pendingClip: ReaderClip?
+    /// The reader, created the first time it's opened.
+    @ObservationIgnored private(set) lazy var reader: ReaderModel = {
+        let reader = ReaderModel()
+        reader.onClip = { [weak self] clip in self?.pendingClip = clip }
+        return reader
+    }()
     /// What an agent said about the code it highlighted, shown briefly over the editor.
     var codeNote: CodeNote?
     /// Document waiting for a save / discard decision before closing.
@@ -71,7 +81,26 @@ final class WorkspaceModel {
 
     // MARK: Opening & closing
 
+    // MARK: Reading
+
+    /// Show the reader, opening `address` (a link or a PDF path) if given.
+    func openReader(_ address: String? = nil) {
+        showsReader = true
+        if let address { reader.open(address) }
+    }
+
+    /// Ask the assistant about a clip from the reader.
+    func ask(_ question: String, about clip: ReaderClip) async {
+        showsAssistant = true
+        if await assistant.send(text: question, selection: nil, clip: clip) {
+            if pendingClip?.id == clip.id { pendingClip = nil }
+        }
+    }
+
     func openFile(at relativePath: String) async {
+        // Opening another file goes back to the code (re-selecting the active one, as the
+        // file tree does after any switch, doesn't).
+        if activeDocumentID != relativePath { showsReader = false }
         if documents.contains(where: { $0.id == relativePath }) {
             activeDocumentID = relativePath
             return

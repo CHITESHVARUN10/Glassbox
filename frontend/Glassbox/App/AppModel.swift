@@ -48,8 +48,13 @@ final class AppModel {
             guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
             return arguments[index + 1]
         }
-        guard let folder = value(after: "--open") else { return }
-        await openFolder(at: URL(filePath: (folder as NSString).expandingTildeInPath, directoryHint: .isDirectory))
+        if let folder = value(after: "--open") {
+            await openFolder(at: URL(filePath: (folder as NSString).expandingTildeInPath, directoryHint: .isDirectory))
+        } else if arguments.contains("--read") {
+            await openReadingRoom()
+        } else {
+            return
+        }
         if let file = value(after: "--file") {
             await workspace?.openFile(at: file)
             // `--preview` shows a Markdown file rendered.
@@ -124,6 +129,32 @@ final class AppModel {
             }
             _ = await workspace.assistant.compare(from: from, to: value(after: "--to"), focus: value(after: "--focus"))
         }
+        // `--read <link or PDF path>` opens it in the reader. `--clip x,y,w,h` then clips that
+        // region (reader coordinates, points) once it has loaded, `--clip-article` takes the
+        // whole article, and `--clip-ask "<question>"` asks about the clip.
+        if let address = value(after: "--read"), let workspace {
+            workspace.openReader(address)
+            let wantsClip = value(after: "--clip") != nil || arguments.contains("--clip-article")
+            if wantsClip {
+                let reader = workspace.reader
+                for _ in 0..<120 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if reader.content != .empty, !reader.isLoading { break }
+                }
+                try? await Task.sleep(for: .seconds(1.5))
+                if let numbers = value(after: "--clip")?.split(separator: ",").compactMap({ Double($0) }), numbers.count == 4 {
+                    await reader.capture(CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]))
+                } else {
+                    await reader.clipWholeArticle()
+                }
+                if let question = value(after: "--clip-ask"), let clip = workspace.pendingClip {
+                    if let provider = value(after: "--provider").flatMap(AgentProvider.init(storageKey:)) {
+                        workspace.assistant.prepareNewChat(provider: provider, model: value(after: "--model"), effort: value(after: "--effort"))
+                    }
+                    await workspace.ask(question, about: clip)
+                }
+            }
+        }
         // `--ask "<question>" [--provider claude_code|codex|antigravity|opencode] [--model id] [--effort e]`
         // starts a chat. Use cheap models when testing, e.g. `--model haiku`.
         if let question = value(after: "--ask"), let workspace {
@@ -168,6 +199,19 @@ final class AppModel {
             present(error)
             await refreshRecents()
         }
+    }
+
+    /// A folder for reading articles that aren't about a project (agents run there).
+    func openReadingRoom() async {
+        let folder = URL.applicationSupportDirectory.appending(path: "Glassbox/Reading", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            present(error)
+            return
+        }
+        await openFolder(at: folder)
+        workspace?.openReader()
     }
 
     /// Clones and opens the repository. Errors are thrown so the clone sheet can show them inline.

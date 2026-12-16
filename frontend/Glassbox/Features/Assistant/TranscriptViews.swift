@@ -7,8 +7,8 @@ struct TranscriptItemView: View {
 
     var body: some View {
         switch item.content {
-        case .userMessage(let text, let selection):
-            UserMessageView(text: text, selection: selection)
+        case .userMessage(let text, let selection, let clip):
+            UserMessageView(text: text, selection: selection, clip: clip)
         case .agentMessage(let text):
             MarkdownText(text: text)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -45,9 +45,13 @@ struct TranscriptItemView: View {
 private struct UserMessageView: View {
     let text: String
     let selection: SelectionContext?
+    let clip: ReadingClip?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
+            if let clip {
+                ClipAttachmentView(clip: clip)
+            }
             if let selection {
                 Link(destination: FileReference(
                     path: selection.path,
@@ -587,4 +591,53 @@ struct WorkingIndicator: View {
         .padding(.vertical, 8)
         .background(.primary.opacity(0.045), in: .rect(cornerRadius: 10))
     }
+}
+
+/// A reading clip sent with a message: its picture and where it came from.
+private struct ClipAttachmentView: View {
+    let clip: ReadingClip
+    @Environment(\.openInReader) private var openInReader
+    @State private var image: NSImage?
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if let image, image.size.width > 0, image.size.height > 0 {
+                let scale = min(260 / image.size.width, 160 / image.size.height, 1)
+                Image(nsImage: image)
+                    .resizable()
+                    .frame(width: image.size.width * scale, height: image.size.height * scale)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+            }
+            Button {
+                if let address = clip.sourceUrl { openInReader?(address) }
+            } label: {
+                Label {
+                    Text(caption).lineLimit(1).truncationMode(.middle)
+                } icon: {
+                    Image(systemName: clip.wholeArticle ? "doc.text" : "scissors")
+                }
+                .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+            .disabled(clip.sourceUrl == nil || openInReader == nil)
+            .help(clip.sourceUrl.map { "Open \($0) in the reader" } ?? "")
+        }
+        .task(id: clip.imagePath) {
+            guard let path = clip.imagePath else { return }
+            image = await Task.detached { NSImage(contentsOfFile: path) }.value
+        }
+    }
+
+    private var caption: String {
+        if clip.wholeArticle { return "Whole article · \(clip.sourceTitle)" }
+        if let section = clip.section, !section.isEmpty { return "\(section) · \(clip.sourceTitle)" }
+        return clip.sourceTitle
+    }
+}
+
+extension EnvironmentValues {
+    /// Opens a web address or PDF path in the workspace's reader.
+    @Entry var openInReader: ((String) -> Void)?
 }

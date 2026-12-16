@@ -60,6 +60,15 @@ Glassbox goes further. Ask *"walk me through what happens when a request comes i
   the code moves afterwards (your edits, an agent's, a `git pull`), its line references follow
   through the shadow git history, and a note says how many moved and which lines were edited or
   removed since.
+- **Reader:** read engineering blog posts, articles and papers inside Glassbox. Paste a link,
+  open or drop a PDF (PDF links open in PDFKit), and press **Clip** (⇧⌘X) to drag a box over any
+  part: a paragraph, a figure, an equation, a code sample. Glassbox captures a picture of it plus
+  its text, section heading and surrounding paragraphs, and asks what you want: **Explain**,
+  **Interactive Diagram**, **Simplify** or **Quiz Me**, or your own question. The agent gets the
+  clip as a real image (Claude Code, Codex, Antigravity and OpenCode all accept images) and
+  answers with diagrams you can step through, which open on the canvas above the article. Ask
+  about the whole article too. **Read an Article…** on the home screen opens a reading space
+  that needs no project.
 - **Export:** save any diagram as PNG, SVG or a standalone interactive HTML page (light and dark,
   with the walkthrough, Play, arrow keys and scenarios), or copy it as an image.
 - **Domain templates:** nodes take a `role` (client, server, database, cache, queue, gateway,
@@ -167,7 +176,9 @@ sets the chat's permission level, `--run "<command>"` runs a command in the run 
 starts a version comparison (no `--to` means the working tree), `--compare-sheet` and `--sessions`
 open the Compare Versions and Continue a Terminal Session sheets, and `--import-session <id>`
 imports an agent session by id. `--export <file.png|svg|html>` exports the `--canvas` diagram
-(add `--dark` for the dark appearance).
+(add `--dark` for the dark appearance). `--read <link or PDF>` opens it in the reader (without
+`--open`, in the reading space); add `--clip x,y,w,h` (points in the reader) or `--clip-article`
+to clip it once loaded, and `--clip-ask "<question>"` (with `--provider`/`--model`) to ask.
 
 Agents need their CLIs installed and signed in: `codex`, `claude`, `agy` ≥ 1.5 (run `agy update`
 for ACP support) and `opencode`. Live protocol tests run against your real accounts:
@@ -204,6 +215,8 @@ docs/VISION.md                product vision and design
 6. ✅ **Hardening:** stricter read-only command checks, MCP timeouts, bounded snapshot storage,
    symlink-safe file access, faster highlighting and streaming; diagram export, run errors on the
    canvas and in the gutter, diagrams that follow code edits, live file watching
+7. ✅ **Reading:** a reader for articles, blogs and PDFs with a clipping tool; clips go to the
+   agent as images with their text and context and come back as interactive diagrams
 
 ## License
 

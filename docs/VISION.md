@@ -185,6 +185,18 @@ Rust core (static lib / xcframework)
    and time; line references are mapped through `git diff -U0` from the snapshot after that turn
    to the working tree, with Explain turns that draw a diagram taking a reference snapshot);
    and **live file watching** (FSEvents) with a reload-or-keep bar for files edited on both sides.
+7. ✅ **Reading:** a reader beside the assistant for engineering blogs, articles and papers
+   (WebKit for pages, PDFKit for PDFs, including PDF links). A clipping tool (⇧⌘X) captures a
+   region as a PNG (WebKit snapshot, or the PDF pages drawn directly) along with the text under
+   it (a page script in an isolated world keeps the words whose centre is inside the box), the
+   heading trail above it (or the PDF outline entry and page) and the paragraphs around it. A
+   card then asks what the reader wants (explain, interactive diagram, simplify, quiz, or a
+   question). Clips travel as a `ReadingClip` on the user message: providers get the image natively
+   (Claude Code base64 content blocks, Codex `localImage`, ACP `image` blocks when the agent
+   advertises `promptCapabilities.image`) and a `<reading-clip>` context block that asks for
+   article-level answers and interactive diagrams. Diagrams open on a canvas above the article.
+   "Read an Article…" on the home screen opens a reading space (Application Support/Glassbox/
+   Reading) so no project is needed.
 
 ## 6. Open questions
 - See the latest chat.
