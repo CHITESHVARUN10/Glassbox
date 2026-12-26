@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glassbox: see inside your software</title>
+<meta name="description" content="A Mac app that draws how your code works and links every box to the lines behind it.">
+<meta name="theme-color" content="#c3dad6">
+<meta property="og:title" content="Glassbox">
+<meta property="og:description" content="A Mac app that draws how your code works and links every box to the lines behind it.">
+<meta property="og:type" content="website">
+<link rel="icon" href="img/favicon.png">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/site.css">
+<script defer src="js/samples.js"></script>
+<script defer src="js/glass.js"></script>
+<script defer src="js/stage.js"></script>
+<script defer src="js/pictures.js"></script>
+<script defer src="js/sections.js"></script>
+</head>
+<body>
+
+<svg width="0" height="0" class="symbols" aria-hidden="true">
+  <symbol id="i-browser" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol>
+  <symbol id="i-router" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="6.5" rx="1.8"/><rect x="3.5" y="13" width="17" height="6.5" rx="1.8"/><path d="M7 7.8h.01M7 16.2h.01M11 7.8h6M11 16.2h6"/></symbol>
+  <symbol id="i-limit" viewBox="0 0 24 24"><path d="M4.6 17.5a8.7 8.7 0 1 1 14.8 0M12 13l4-4.6"/><circle cx="12" cy="13.4" r="1.4"/></symbol>
+  <symbol id="i-session" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4.3"/><path d="M12.3 12h8.2v3.6M16.8 12v2.6"/></symbol>
+  <symbol id="i-cache" viewBox="0 0 24 24"><path d="M13.2 3.5 5.5 13.6h5.6l-.8 6.9 8.2-10.4h-5.8z"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6M5 12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6"/></symbol>
+</svg>
+
+<main>
+
+<section class="stage" id="top">
+  <div class="stage-view">
+
+    <div class="inside">
+      <p class="question">What happens when someone opens a profile?</p>
+      <svg class="flow" role="group" aria-label="The path of one request"></svg>
+      <div class="caption" aria-live="polite"></div>
+      <div class="source" aria-hidden="true"></div>
+    </div>
+
+    <canvas class="glass" aria-hidden="true"></canvas>
+
+    <div class="outside">
+      <header>
+        <a class="brand" href="#top" data-paint><img src="img/icon.webp" alt="" width="34" height="34">Glassbox</a>
+        <a class="quiet" href="https://github.com/CHITESHVARUN10/Glassbox" data-paint>GitHub</a>
+      </header>
+      <div class="pitch">
+        <h1 data-paint>See inside<br>your software.</h1>
+        <div class="pitch-side">
+          <p data-paint>Glassbox is a Mac app that draws how your code works, and links every box to the lines behind it.</p>
+          <a class="button" href="https://github.com/CHITESHVARUN10/Glassbox/releases/latest" data-paint>Download for Mac</a>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<section class="app">
+  <div class="app-view">
+    <h2>The diagram, the steps and the code, in one window.</h2>
+    <figure>
+      <div class="app-frame">
+        <img src="img/app.webp" width="3360" height="1920"
+             alt="The Glassbox window. A flow diagram of a profile request fills the canvas with the database step lit, the walkthrough shows that step's code beside it, and the chat holds the written answer.">
+      </div>
+      <figcaption>The question above, answered by Claude Haiku.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="pictures">
+  <h2>The question picks the picture.</h2>
+  <div class="pictures-body">
+    <ol class="asks"></ol>
+    <div class="pane"><svg class="picture" role="img" aria-label=""></svg></div>
+  </div>
+</section>
+
+<section class="reader">
+  <div class="reader-view">
+    <div class="reader-text">
+      <h2>Stuck on a paragraph? Draw a box around it.</h2>
+      <p>Open a blog post, paper or PDF in Glassbox and clip the part you want explained.</p>
+    </div>
+    <div class="desk">
+      <article class="sheet">
+        <h3>Retrying without making it worse</h3>
+        <p>A request that fails is often worth sending again. Networks drop packets, servers restart, and most of these faults are over in a second or two.</p>
+        <p class="clip-target">Wait one second before the first retry, then double the wait each time: one, two, four, eight. Stop after the fourth. The early tries catch a brief fault, and the long pauses give a struggling server room to recover.</p>
+        <p>There is a catch. If a thousand clients fail at the same moment, they all come back at the same moment too. Adding a random fraction to each wait spreads them out.</p>
+        <p>Set a ceiling as well. Nobody is still looking at the page after a minute, and a retry that no one is waiting for is only load.</p>
+      </article>
+      <div class="clip" aria-hidden="true"><svg viewBox="0 0 560 330" preserveAspectRatio="xMidYMid meet"></svg></div>
+    </div>
+  </div>
+</section>
+
+<section class="agents">
+  <h2 class="names" aria-label="Works with Codex, Claude Code, Antigravity and OpenCode">
+    <span aria-hidden="true">Codex</span>
+    <span aria-hidden="true">Claude Code</span>
+    <span aria-hidden="true">Antigravity</span>
+    <span aria-hidden="true">OpenCode</span>
+  </h2>
+  <div class="agents-body">
+    <p class="lead">Glassbox runs the agent already on your Mac, under your own login. It never sees your credentials.</p>
+    <div class="access">
+      <h3>You decide how much it can do.</h3>
+      <div class="levels" role="radiogroup" aria-label="Permission level"></div>
+      <dl class="rights"></dl>
+    </div>
+  </div>
+</section>
+
+<section class="more">
+  <h2>Also in the box</h2>
+  <ul>
+    <li>Compare two commits and see how the flow changed.</li>
+    <li>Undo an agent's edits in one click.</li>
+    <li>Run a command and jump to the line that failed.</li>
+    <li>Pick up a chat you started in the terminal.</li>
+    <li>Quiz yourself on what happens next.</li>
+    <li>Export any diagram as PNG, SVG or a web page.</li>
+  </ul>
+</section>
+
+<section class="get">
+  <img src="img/icon.webp" alt="" width="220" height="220" loading="lazy">
+  <div>
+    <h2>Free and open source.</h2>
+    <p class="get-links">
+      <a class="button" href="https://github.com/CHITESHVARUN10/Glassbox/releases/latest">Download for Mac</a>
+      <a class="quiet" href="https://github.com/CHITESHVARUN10/Glassbox">Source on GitHub</a>
+    </p>
+    <p class="needs">Needs macOS 26 or later, and one of the four agents.</p>
+  </div>
+</section>
+
+</main>
+</body>
+</html>
